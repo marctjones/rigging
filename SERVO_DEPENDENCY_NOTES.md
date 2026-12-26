@@ -4,12 +4,12 @@
 
 ## Current pin
 
-The Servo fork integration branch is **`marctjones/servo` `develop` at `db0b590`** (Servo 0.9.0, plus the Webrender `derive_more` patch and the embedder network hook).
+The Servo fork integration branch is **`marctjones/servo` `develop` at `5d6e64e`** (Servo 0.9.0, plus the Webrender `derive_more` patch and the embedder network hook).
 
 `cargo check --features servo,tor` succeeds against that pin. Painted page content and a live Arti bootstrap are not confirmed by that check.
 
 ```toml
-servo = { git = "https://github.com/marctjones/servo.git", rev = "db0b590e301df85ed9f22e0cb9ad8d8948493af1", features = ["bundled"], optional = true }
+servo = { git = "https://github.com/marctjones/servo.git", rev = "5d6e64efe99cb7c0ec284268fbd2e30be2dabbb3", features = ["bundled"], optional = true }
 ```
 
 Workspace `[patch]` entries on the Servo fork do not apply when Rigging is the root package. Rigging therefore also patches `webrender` to the vendored crate in that same Servo revision.
