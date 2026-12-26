@@ -7710,6 +7710,7 @@ dependencies = [
  "log",
  "mime_guess",
  "raw-window-handle",
+ "rigging-contract",
  "rustls",
  "rustls-pki-types",
  "servo",
@@ -7724,6 +7725,15 @@ dependencies = [
  "webpki-roots",
  "winit",
  "wry",
+]
+
+[[package]]
+name = "rigging-contract"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "thiserror 2.0.24",
+ "url",
 ]
 
 [[package]]

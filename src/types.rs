@@ -191,6 +191,21 @@ pub enum TransportError {
     Socks5Error(String),
 }
 
+impl From<rigging_contract::NetError> for TransportError {
+    fn from(error: rigging_contract::NetError) -> Self {
+        match error {
+            rigging_contract::NetError::InvalidUrl(message) => TransportError::InvalidUrl(message),
+            rigging_contract::NetError::ConnectionFailed(message) => {
+                TransportError::ConnectionFailed(message)
+            }
+            rigging_contract::NetError::NotAvailable(message) => {
+                TransportError::NotAvailable(message)
+            }
+            rigging_contract::NetError::Refused(message) => TransportError::ConnectionFailed(message),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

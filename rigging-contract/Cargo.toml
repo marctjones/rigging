@@ -1,0 +1,15 @@
+[package]
+name = "rigging-contract"
+version = "0.1.0"
+edition = "2021"
+authors = ["The Servo Project Developers"]
+license = "MPL-2.0"
+description = "URL, request, and network contract shared by Rigging and the Servo fork"
+repository = "https://github.com/marctjones/rigging"
+keywords = ["servo", "network", "url"]
+categories = ["network-programming", "web-programming"]
+
+[dependencies]
+url = "2.5"
+thiserror = "2"
+futures = "0.3"

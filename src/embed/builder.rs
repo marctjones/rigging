@@ -111,8 +111,8 @@ impl BrowserBuilder {
     /// - URL loading fails
     /// - Event loop encounters an error
     pub fn run(self) -> Result<(), EmbedError> {
-        info!("Starting browser with URL: {}", self.config.url);
-        debug!("Browser config: {:?}", self.config);
+        info!("Starting browser");
+        debug!("Browser window {}x{}", self.config.width, self.config.height);
 
         // Validate configuration
         self.validate_config()?;

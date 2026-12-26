@@ -12,11 +12,12 @@ use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 
+use crate::dns_tcp;
 use crate::http_exchange::{exchange, HttpResponse};
-use crate::parsed_url::ParsedUrl;
-use crate::peer::Peer;
 use crate::policy::{select_egress, Policy};
 use crate::types::TransportError;
+use crate::{DataRequest, DataResponse, FileBody, NetError, Network, ParsedUrl, Peer, WebSocket};
+use futures::future::BoxFuture;
 
 static TCP_FETCHES: AtomicUsize = AtomicUsize::new(0);
 static TOR_FETCHES: AtomicUsize = AtomicUsize::new(0);
@@ -53,25 +54,6 @@ fn record_egress(egress: &str) {
     counter.fetch_add(1, Ordering::SeqCst);
 }
 
-/// One request from the engine.
-#[derive(Debug, Clone)]
-pub struct DataRequest {
-    pub url: String,
-    pub method: String,
-    pub headers: Vec<(String, Vec<u8>)>,
-    pub body: Vec<u8>,
-}
-
-/// One response returned to the engine.
-#[derive(Debug, Clone)]
-pub struct DataResponse {
-    pub url: String,
-    pub status: u16,
-    pub headers: Vec<(String, Vec<u8>)>,
-    pub body: Vec<u8>,
-    pub peer: Peer,
-}
-
 /// Process network installed into Servo.
 pub struct RiggingNetwork {
     policy: Policy,
@@ -96,7 +78,7 @@ impl RiggingNetwork {
         let url = ParsedUrl::parse(&request.url)?;
         let egress = select_egress(&url, &self.policy)?;
         record_egress(&egress);
-        log::info!("fetch used {egress}");
+        log::info!("fetch used {egress} {}", request.method);
         match egress.as_str() {
             "file" => self.read_file(&url).await,
             "unix" => self.fetch_unix(&url, &request).await,
@@ -152,18 +134,12 @@ impl RiggingNetwork {
             let stream = tokio::net::UnixStream::connect(&socket)
                 .await
                 .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+            let peer = unix_peer(&stream, &socket);
             let path_and_query = path_and_query(&http_path, url.query.as_deref());
             let response = self
                 .speak(stream, url, request, &path_and_query, false)
                 .await?;
-            Ok(finish(
-                url,
-                response,
-                Peer {
-                    remote_name: Some(socket.display().to_string()),
-                    ..Peer::absent()
-                },
-            ))
+            Ok(finish(url, response, peer))
         }
         #[cfg(not(unix))]
         {
@@ -184,9 +160,7 @@ impl RiggingNetwork {
             .as_deref()
             .ok_or_else(|| TransportError::ConnectionFailed("TCP egress needs a host".into()))?;
         let port = port_for(url);
-        let stream = TcpStream::connect((host, port))
-            .await
-            .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+        let stream = connect_tcp(host, port, self.policy.udp).await?;
         let peer_addr = stream.peer_addr().ok();
         let path_and_query = path_and_query(&url.path, url.query.as_deref());
         let tls = url.scheme == "https" || url.scheme == "wss";
@@ -276,6 +250,117 @@ impl RiggingNetwork {
         )
         .await
     }
+
+    /// UDP stays refused until Rigging implements it.
+    pub fn udp_allowed(&self) -> bool {
+        self.policy.udp
+    }
+
+    /// WebRTC stays refused while UDP is off, and until Rigging implements it.
+    pub fn webrtc_allowed(&self) -> bool {
+        self.policy.webrtc && self.policy.udp
+    }
+
+    /// WebSockets fail closed until the Servo hook can open them through Rigging.
+    pub async fn open_websocket(
+        &self,
+        request: DataRequest,
+    ) -> Result<WebSocket, TransportError> {
+        let url = ParsedUrl::parse(&request.url)?;
+        select_egress(&url, &self.policy)?;
+        Err(TransportError::NotAvailable(
+            "WebSocket is not available".into(),
+        ))
+    }
+}
+
+impl Network for RiggingNetwork {
+    fn fetch(&self, request: DataRequest) -> BoxFuture<'_, Result<DataResponse, NetError>> {
+        Box::pin(async move { RiggingNetwork::fetch(self, request).await.map_err(net_error) })
+    }
+
+    fn open_websocket(&self, request: DataRequest) -> BoxFuture<'_, Result<WebSocket, NetError>> {
+        Box::pin(async move {
+            RiggingNetwork::open_websocket(self, request)
+                .await
+                .map_err(net_error)
+        })
+    }
+
+    fn read_file(&self, url: &ParsedUrl) -> BoxFuture<'_, Result<FileBody, NetError>> {
+        let serialized = url.serialize();
+        let fallback_path = url.path.clone();
+        Box::pin(async move {
+            let response = self.read_file_url(&serialized).await.map_err(net_error)?;
+            Ok(FileBody {
+                path: response
+                    .peer
+                    .remote_name
+                    .clone()
+                    .unwrap_or(fallback_path),
+                bytes: response.body,
+                mime: response
+                    .headers
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+                    .map(|(_, value)| String::from_utf8_lossy(value).into_owned())
+                    .unwrap_or_else(|| "application/octet-stream".into()),
+            })
+        })
+    }
+
+    fn udp_allowed(&self) -> bool {
+        RiggingNetwork::udp_allowed(self)
+    }
+
+    fn webrtc_allowed(&self) -> bool {
+        RiggingNetwork::webrtc_allowed(self)
+    }
+}
+
+fn net_error(error: TransportError) -> NetError {
+    match error {
+        TransportError::InvalidUrl(message) => NetError::InvalidUrl(message),
+        TransportError::NotAvailable(message) => NetError::NotAvailable(message),
+        other => NetError::ConnectionFailed(other.to_string()),
+    }
+}
+
+async fn connect_tcp(host: &str, port: u16, udp_allowed: bool) -> Result<TcpStream, TransportError> {
+    if udp_allowed {
+        return TcpStream::connect((host, port))
+            .await
+            .map_err(|error| TransportError::ConnectionFailed(error.to_string()));
+    }
+    // UDP is off, so name lookup uses TCP DNS and the dial uses the resolved address.
+    let addrs = dns_tcp::resolve(host).await?;
+    let mut last_error = TransportError::ConnectionFailed("TCP connect failed".into());
+    for ip in addrs {
+        match TcpStream::connect((ip, port)).await {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last_error = TransportError::ConnectionFailed(error.to_string()),
+        }
+    }
+    Err(last_error)
+}
+
+#[cfg(unix)]
+fn unix_peer(stream: &tokio::net::UnixStream, socket: &Path) -> Peer {
+    let mut peer = Peer {
+        remote_name: Some(socket.display().to_string()),
+        ..Peer::absent()
+    };
+    if let Ok(addr) = stream.local_addr() {
+        if let Some(path) = addr.as_pathname() {
+            peer.local_name = Some(path.display().to_string());
+        }
+    }
+    if let Ok(cred) = stream.peer_cred() {
+        peer.unix_uid = Some(cred.uid());
+        peer.unix_gid = Some(cred.gid());
+        peer.unix_pid = cred.pid().map(|pid| pid as u32);
+    }
+    peer
 }
 
 fn finish(url: &ParsedUrl, response: HttpResponse, peer: Peer) -> DataResponse {
@@ -402,6 +487,8 @@ mod tests {
             response.peer.remote_name.as_deref(),
             Some(path.to_str().unwrap())
         );
+        assert!(!network.udp_allowed());
+        assert!(!network.webrtc_allowed());
     }
 
     #[cfg(unix)]
@@ -437,8 +524,114 @@ mod tests {
             .unwrap();
         assert_eq!(response.status, 200);
         assert_eq!(response.body, b"<html>Harbor Unix socket</html>");
+        assert_eq!(response.peer.ip, None);
+        assert_eq!(response.peer.port, None);
+        assert_eq!(
+            response.peer.remote_name.as_deref(),
+            Some(path.to_str().unwrap())
+        );
+        // An unbound client socket has no local pathname.
+        assert_eq!(response.peer.local_name, None);
+        assert!(response.peer.unix_uid.is_some());
         server.await.unwrap();
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_put_sends_the_request_body() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let path = std::env::temp_dir().join("rigging-unix-put.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 2048];
+            let read = stream.read(&mut buf).await.unwrap();
+            let request = String::from_utf8_lossy(&buf[..read]).into_owned();
+            let body = b"replaced";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.write_all(body).await.unwrap();
+            request
+        });
+
+        let network = RiggingNetwork::new(Policy::harbor());
+        let url = format!("http::unix//{}/", path.display());
+        let response = network
+            .fetch(DataRequest {
+                url,
+                method: "PUT".into(),
+                headers: vec![("Content-Type".into(), b"text/plain".to_vec())],
+                body: b"value=2".to_vec(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"replaced");
+        let seen = server.await.unwrap();
+        assert!(seen.starts_with("PUT "), "{seen}");
+        assert!(seen.contains("value=2"), "{seen}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_post_sends_the_request_body() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let path = std::env::temp_dir().join("rigging-unix-post.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 2048];
+            let read = stream.read(&mut buf).await.unwrap();
+            let request = String::from_utf8_lossy(&buf[..read]).into_owned();
+            let body = b"posted";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.write_all(body).await.unwrap();
+            request
+        });
+
+        let network = RiggingNetwork::new(Policy::harbor());
+        let url = format!("http::unix//{}/", path.display());
+        let response = network
+            .fetch(DataRequest {
+                url,
+                method: "POST".into(),
+                headers: vec![("Content-Type".into(), b"text/plain".to_vec())],
+                body: b"form=1".to_vec(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"posted");
+        let seen = server.await.unwrap();
+        assert!(seen.starts_with("POST "), "{seen}");
+        assert!(seen.contains("form=1"), "{seen}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn websocket_fails_closed() {
+        let network = RiggingNetwork::new(Policy::compass());
+        let error = network
+            .open_websocket(DataRequest {
+                url: "wss://example.com/socket".into(),
+                method: "GET".into(),
+                headers: vec![],
+                body: vec![],
+            })
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("WebSocket"));
     }
 
     #[tokio::test]

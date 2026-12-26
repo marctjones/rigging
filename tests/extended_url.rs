@@ -2,7 +2,7 @@
 //!
 //! These tests use the crate API only. They do not open network connections.
 
-use rigging::{Transport, TransportError, TransportUrl};
+use rigging::{ParsedUrl, Transport, TransportError, TransportUrl};
 
 #[test]
 fn ordinary_https_is_implicit_tcp() {
@@ -86,4 +86,19 @@ fn invalid_extended_urls_are_errors() {
 fn about_blank_is_accepted() {
     let url = TransportUrl::parse("about:blank").unwrap();
     assert_eq!(url.as_str(), "about:blank");
+}
+
+#[test]
+fn contract_parser_keeps_unix_path_whole() {
+    let url = ParsedUrl::parse("http::unix///tmp/app.sock/api/v1").unwrap();
+    assert_eq!(url.egress.as_deref(), Some("unix"));
+    assert_eq!(url.host, None);
+    assert_eq!(url.path, "/tmp/app.sock/api/v1");
+}
+
+#[test]
+fn contract_parser_omits_mapped_egress() {
+    let url = ParsedUrl::parse("https://example.com/path").unwrap();
+    assert_eq!(url.egress, None);
+    assert_eq!(url.serialize(), "https://example.com/path");
 }

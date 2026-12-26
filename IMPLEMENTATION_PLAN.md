@@ -34,8 +34,8 @@ Rigging's distinct feature is **embedded extended transports** and the **extende
 ┌─────────────────────────────────────────────────────────────────┐
 │                    SERVO                                         │
 │  - WebRender, Stylo, Layout, Script, etc.                       │
-│  - Integration pin: marctjones/servo develop @ 4b87d3a           │
-│  - Current Rigging does not yet build that tree                  │
+│  - Integration pin: marctjones/servo develop @ 4572e4c           │
+│  - Rigging builds that tree with features servo,tor              │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -68,15 +68,15 @@ Not done, or only partly true:
 - Harbor deny of TCP, UDP, and IP is not enforced. A Unix connector default is not that deny
 - Compass per-transport hard off is not implemented in the embed path
 - Servo pin is `marctjones/servo` `develop` at `4572e4c`. `cargo check --features servo,tor` succeeds
-- Rigging `TorConnector` bootstraps Arti in-process and installs that client as Servo's Tor dialer
-- Harbor deny of TCP, UDP, and IP is still not enforced in the embed path
-- Harbor troubleshooting as of 2026-05-13: HTTP over Unix sockets succeeds (200 OK), window still blank. The May 13 rendering commit has no follow-up in this repo confirming a painted page
-- Painted page content is still unconfirmed
+- Rigging `TorConnector` bootstraps Arti in-process. Page loads go through Rigging's network, not Servo's own HTTP client
+- `BrowserConfig::unix_only()` installs Harbor policy. Compass defaults leave TCP, UDP, and WebRTC off
+- `tests/page_loads.sh` checks painted Compass and Harbor loads
+- Named pipes, WebSockets, UDP, and chains fail closed
 - `egui-winit` is still a Servo-feature dependency even though Rigging strips egui chrome
 
-**GUI status:** window, input, and a rendering loop exist. Painted page content is not confirmed by a later commit.
+**GUI status:** Compass default `https://example.com/` paints over Tor with TCP unused. Harbor policy paints `http::unix///tmp/app.sock/`.
 
-**Current priority:** pin a Servo tree Rigging can build (integration target `develop` `4b87d3a`), host the right transports per app, enforce Harbor deny and Compass hard-off, and confirm headed rendering.
+**Current priority:** keep the pin until the fork sends request bodies, WebSockets, and `rigging-contract` types through the hook. Do not start Harbor or Compass product work from this crate.
 
 ---
 
@@ -254,12 +254,12 @@ Crate version is already `0.2.0`.
 - [x] Patch set for that tree exists
 - [x] Public embed API (`BrowserBuilder`)
 - [x] Harbor can launch the embed API
-- [ ] Portable Servo dependency on the fork integration branch (`develop` `4b87d3a` or later)
-- [ ] TCP embedding for Compass when TCP is on
-- [ ] Tor embedding for Compass
-- [ ] Harbor can deny TCP, UDP, and IP
-- [ ] Compass can turn individual transports hard off
-- [ ] Headed rendering of fetched HTML confirmed
+- [x] Portable Servo dependency on the fork integration branch (`develop` `4572e4c`)
+- [x] TCP embedding for Compass when TCP is on
+- [x] Tor embedding for Compass
+- [x] Harbor can deny TCP, UDP, and IP
+- [x] Compass can turn individual transports hard off
+- [x] Headed rendering of fetched HTML confirmed
 
 ### v0.3.0 - Windows Support
 
@@ -281,18 +281,19 @@ Crate version is already `0.2.0`.
 
 - `src/embed/` - public embed API and Servo backend
 - `src/servoshell/` - internal window and event-loop hosting
+- `rigging-contract/` - parser, request types, and `Network`
+- `src/network.rs`, `src/policy.rs`, `src/http_exchange.rs`, `src/dns_tcp.rs`
 - `src/unix_connector.rs`, `src/tcp_connector.rs`, `src/tor_connector.rs`, `src/composed.rs`
 - `src/transport_url.rs`, `src/types.rs`
-- `patches/` - Servo net patches for the tree this crate last built
 
 ### Servo
 
-- Integration branch: `marctjones/servo` `develop` at `4b87d3a`
-- `components/net/` - transport and connector work
+- Integration branch: `marctjones/servo` `develop` at `4572e4c`
+- `components/net/` - request hook into Rigging
 - `components/servo/` - crate name `servo` on that tree, with `WebView` / `WebViewBuilder`
 - `ports/servoshell/` - original shell the internal host was copied from
 
-Builds still use `/home/marc/servo` via Cargo path deps. Current Rigging does not yet build `develop` `4b87d3a`.
+`Cargo.toml` git-depends on that Servo revision. There is no `/home/marc/servo` path dependency.
 
 ---
 
@@ -312,7 +313,7 @@ Builds still use `/home/marc/servo` via Cargo path deps. Current Rigging does no
 
 | Crate | Purpose |
 |-------|---------|
-| libservo, net, webdriver_server | Path deps under `/home/marc/servo/components/...` (does not match `develop` `4b87d3a`) |
+| servo | git dependency on `marctjones/servo` `develop` `4572e4c` |
 | winit | Window management |
 | surfman | GPU surface |
 | euclid | Geometry |
@@ -324,15 +325,15 @@ The `webview` feature (wry/tao) remains optional and is documented as not recomm
 
 ## Open Questions
 
-1. What is the smallest change that lets Rigging build `develop` `4b87d3a` (or a later `develop` SHA) and still host extended transports?
-2. One Tor hop: Corsair Unix IPC, in-process Arti, or `develop` SOCKS5? Harbor deny of TCP/IP and Compass TCP hard-off constrain this.
-3. Does loopback TCP to a local Tor proxy count as TCP for Compass hard-off?
-4. Should `0004-http-loader.patch` stay deferred now that Unix HTTP fetch works on the last-built tree?
-5. When can Arti be embedded safely in Rigging so Corsair can stop being a process?
+1. The fork at `4572e4c` still refuses request bodies and does not depend on `rigging-contract`. Rigging stays on that pin until a later `develop` commit carries those through.
+2. Tor is in-process Arti. Corsair is not on the load path.
+3. Loopback TCP still counts as TCP for Compass hard-off. Compass defaults leave TCP off.
+4. Named pipes stay fail closed until a pipe plugin exists. The Unix proof does not need them.
+5. Arti is already in-process. Corsair stays a separate repository until Marc decides.
 
 ## Related docs
 
-- `DESIGN.md`, `README.md`, `AGENTS.md`, `PATCHES_STATUS.md`, `PHASE2_PROGRESS.md`, `SERVO_DEPENDENCY_NOTES.md`, and `BUILD_INSTRUCTIONS.md` describe extended transports, the exported API, Harbor deny, Compass hard-off, interim Corsair, and the `develop` `4b87d3a` pin
+- `DESIGN.md`, `README.md`, `AGENTS.md`, `PHASE2_PROGRESS.md`, `SERVO_DEPENDENCY_NOTES.md`, and `BUILD_INSTRUCTIONS.md` describe extended transports, the exported API, Harbor deny, Compass hard-off, and the Servo pin. Some older notes still name earlier trees.
 - `CLAUDE.md`, `.cursorrules`, `GEMINI.md`, and `.github/copilot-instructions.md` are symlinks to `AGENTS.md`
 - Session notes in `SESSION_SUMMARY.md` and `docs/CONNECTOR_INTEGRATION_STATUS.md` record connector bring-up on the last-built Servo tree
 

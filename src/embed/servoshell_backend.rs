@@ -76,7 +76,7 @@ pub fn run_browser(
     };
 
     // Create app
-    info!("Launching servoshell with URL: {}", config.url);
+    info!("Launching servoshell");
     let mut app = App::new(opts, preferences, prefs, &event_loop);
 
     info!("Starting event loop...");

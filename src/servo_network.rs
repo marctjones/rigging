@@ -27,7 +27,7 @@ impl Network for ServoNetwork {
         Box::pin(async move {
             let response = self
                 .inner
-                .fetch(crate::network::DataRequest {
+                .fetch(crate::DataRequest {
                     url: request.url,
                     method: request.method,
                     headers: request.headers,

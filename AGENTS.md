@@ -70,9 +70,7 @@ rigging/
 │   ├── composed.rs
 │   ├── embed/
 │   └── servoshell/
-├── patches/
-├── apply-patches.sh
-├── regenerate-patches.sh
+├── rigging-contract/
 ├── DESIGN.md
 ├── IMPLEMENTATION_PLAN.md
 └── Cargo.toml
@@ -138,7 +136,7 @@ Corsair stays a separate process only until Arti can be embedded safely in Riggi
 
 Integration branch: `marctjones/servo` `develop` at `4572e4c` (Servo 0.9.0, URL parser hook, and network hook).
 
-Rigging's `servo` feature git-depends on that revision. `cargo check --features servo,tor` succeeds. Tor in Rigging is in-process Arti. Painted page content is still unconfirmed.
+Rigging's `servo` feature git-depends on that revision. `cargo check --features servo,tor` succeeds. Tor in Rigging is in-process Arti. `tests/page_loads.sh` checks the Compass default load and the Harbor Unix load. Do not reapply Servo patch files.
 
 Do not treat `c0583492d60`, fork `main` from Nov 2025, `transport-layer`, `4b87d3a`, or `/home/marc/servo` as the current integration pin.
 
@@ -164,17 +162,8 @@ From `rigging/`:
 ```bash
 cargo build
 cargo test
-cargo check
-./apply-patches.sh /path/to/servo
-./regenerate-patches.sh /path/to/servo-fork
-```
-
-Workspace commands (from `harbor-workspace/`):
-
-```bash
-cargo build -p rigging
-cargo test -p rigging
-cargo test -p harbor
+cargo check --features servo,tor
+./tests/page_loads.sh
 ```
 
 ## Adding a feature

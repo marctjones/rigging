@@ -75,6 +75,7 @@
 //! - `servo` - Enable embedded Servo browser engine
 
 // Transport layer modules
+pub mod dns_tcp;
 pub mod http_exchange;
 pub mod network;
 pub mod parsed_url;
@@ -107,10 +108,11 @@ pub mod embed;
 pub mod servoshell;
 
 // Transport layer re-exports
-pub use network::{egress_counts, DataRequest, DataResponse, EgressCounts, RiggingNetwork};
-pub use parsed_url::ParsedUrl;
-pub use peer::Peer;
+pub use network::{egress_counts, EgressCounts, RiggingNetwork};
 pub use policy::{select_egress, Policy};
+pub use rigging_contract::{
+    DataRequest, DataResponse, FileBody, NetError, Network, ParsedUrl, Peer, WebSocket,
+};
 pub use transport_url::TransportUrl;
 pub use types::{Transport, TransportChain, TransportError};
 

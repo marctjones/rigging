@@ -1,0 +1,20 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! Contract types shared by Rigging and the Servo fork.
+//!
+//! The fork cannot depend on the Rigging crate, because Rigging depends on the
+//! fork. These types are the request boundary.
+
+mod error;
+mod network;
+mod parsed_url;
+mod peer;
+mod request;
+
+pub use error::NetError;
+pub use network::Network;
+pub use parsed_url::ParsedUrl;
+pub use peer::Peer;
+pub use request::{DataRequest, DataResponse, FileBody, WebSocket};

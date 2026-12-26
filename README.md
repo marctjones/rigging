@@ -6,9 +6,17 @@ Rigging is a library. Its distinct feature is loading pages over named transport
 
 Harbor and Compass depend on this crate. Harbor must be able to deny TCP, UDP, and IP. Compass can turn individual transports hard off.
 
+A clean checkout builds without a Harbor workspace and without `/home/marc/servo`. Compass and Harbor can declare:
+
+```toml
+rigging = { git = "https://github.com/marctjones/rigging.git", features = ["servo", "tor"] }
+```
+
+The `servo` feature needs the Webrender patch recorded in this crate's `Cargo.toml`, because Cargo does not apply a dependency's `[patch]` table. Copy that `[patch.crates-io]` block into the application that enables `servo`.
+
 ## Extended URL paths
 
-Ordinary `http://` and `https://` URLs use TCP.
+A standard URL omits the transport. Policy fills that transport from what is loaded. Compass defaults send ordinary `http://` and `https://` over Tor while TCP is off.
 
 ```
 http::unix///tmp/app.sock/api/data    # Unix socket, absolute path
@@ -30,13 +38,13 @@ assert_eq!(url.unix_socket_path(), Some("/tmp/app.sock"));
 
 | Transport | URL syntax | Status | Role |
 |-----------|------------|--------|------|
-| TCP | `http://host/` or `http::tcp//host/` | Connector code exists | Compass may use it. Harbor must be able to deny it. |
-| Unix socket | `http::unix///path.sock/` | Connector code exists; current headed embed injects this connector | Harbor local loads |
-| Named pipe | `http::pipe//name/` | Planned | Windows local transport (not TCP, UDP, or IP) |
-| Tor | `http::tor//host/` | Connector code talks Corsair IPC | Compass Tor; Corsair is temporary |
-| UDP / IP | DNS, QUIC, WebRTC, raw IP | No separate connector type | Harbor must deny these. Compass UDP-off must cover them. |
+| TCP | `http://host/` or `http::tcp//host/` | Loaded only when policy turns TCP on | Compass may use it. Harbor denies it. |
+| Unix socket | `http::unix///path.sock/` | Implemented | Harbor local loads |
+| Named pipe | `http::pipe//name/` | Fail closed | Windows local transport (not TCP, UDP, or IP) |
+| Tor | `http::tor//host/` | In-process Arti | Compass Tor default |
+| UDP / IP | DNS, QUIC, WebRTC, raw IP | Fail closed while UDP is off | Harbor must deny these. Compass UDP-off covers them. |
 
-Current headed embedding injects `UnixConnector` only. `BrowserConfig::unix_only()` stores a transport list that the Servo backend does not read yet. Harbor's deny of TCP, UDP, and IP is required and not enforced.
+Headed embedding installs Rigging as Servo's network. `BrowserConfig::unix_only()` loads Harbor policy: Unix only, no TCP, Tor, UDP, or file.
 
 ## Public API
 
@@ -92,9 +100,9 @@ Servo 0.9.0 already exports `servo::WebView`. Rigging's exported embed entry is 
 
 - `unix` — Unix socket support (default)
 - `tcp` — TCP connector module (default)
-- `tor` — Tor connector module (empty dependency list)
-- `named-pipe` — named pipe flag (unimplemented)
-- `servo` — embed Servo (path dependency on a local Servo tree today)
+- `tor` — in-process Arti
+- `named-pipe` — named pipe flag; pipe loads fail closed
+- `servo` — embed the pinned `marctjones/servo` fork
 - `webview` — optional wry/tao backend; cannot load transport URLs
 
 Default features are the transport layer without the Servo engine.
@@ -110,7 +118,7 @@ Transport URL parsing works with the default features. Embedding Servo needs `--
 
 ## Harbor and Compass
 
-**Harbor** runs local apps. Page loads stay on transports that are not TCP, UDP, or IP. The usual URL is `http::unix///tmp/app.sock/`. Harbor calls `BrowserBuilder` and `BrowserConfig::unix_only()`. Rigging still has to enforce that deny, including UDP and IP paths the HTTP connector does not own.
+**Harbor** runs local apps. Page loads stay on transports that are not TCP, UDP, or IP. The usual URL is `http::unix///tmp/app.sock/`. Harbor calls `BrowserBuilder` and `BrowserConfig::unix_only()`.
 
 **Compass** is the privacy browser. The user can turn individual transports off. TCP or UDP turned off stays hard off: no silent fallback. Compass chrome stays in Compass.
 
@@ -122,9 +130,9 @@ Corsair was the interim daemon. The `tor` feature no longer talks to it.
 
 ## Servo pin
 
-The Servo fork integration branch is `develop` at `4572e4c` (Servo 0.9.0, plus the Webrender patch and Tor dialer).
+The Servo fork integration branch is `develop` at `4572e4c` (Servo 0.9.0, plus the Webrender patch and request hook).
 
-`cargo check --features servo,tor` builds that tree. The embed crate is `servo`. Loads use `RequestTransport`. Painted page content is still unconfirmed.
+`cargo check --features servo,tor` builds that tree. The embed crate is `servo`. `tests/page_loads.sh` checks a painted Compass default load of `https://example.com/` with TCP unused, and a painted Harbor load of `http::unix///tmp/app.sock/`.
 
 See [DESIGN.md](./DESIGN.md) for the full transport, policy, and pin design, and [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for remaining work.
 
@@ -142,7 +150,7 @@ rigging/
 │   ├── composed.rs
 │   ├── embed/                 # BrowserBuilder host
 │   └── servoshell/            # chrome-stripped window / event loop
-├── patches/                   # Servo net patches for the tree this crate last built
+├── rigging-contract/          # ParsedUrl, Network, Peer, DataRequest
 ├── DESIGN.md
 ├── IMPLEMENTATION_PLAN.md
 └── AGENTS.md
@@ -150,11 +158,11 @@ rigging/
 
 ## Current status
 
-- Transport URL parsing works for TCP, Unix, named pipe, and Tor forms.
-- `UnixConnector`, `TcpConnector`, and `TorConnector` exist as Hyper services.
-- Headed window, event loop, resource init, and a continuous render loop exist. Painted page content is still unconfirmed.
-- Harbor can compile against Rigging with `servo` and open a window. Unix HTTP fetch has returned 200 while the window stayed blank in Harbor troubleshooting.
-- Connector selection from config, Harbor deny of TCP/UDP/IP, Compass hard-off, and a portable pin on `develop` `4b87d3a` are open.
+- `rigging-contract` holds the parser, request types, peers, and network trait. Parser and policy tests run without Servo.
+- Rigging owns HTTP, TLS, file reads, Unix, TCP, and in-process Tor. Fetch carries the method and body.
+- Compass defaults paint `https://example.com/` over Tor with TCP unused. Harbor policy paints a page from a local Unix socket.
+- Named pipes, WebSockets, UDP, and egress chains fail closed until those plugins exist.
+- The Servo pin is `marctjones/servo` `develop` `4572e4c`. Engine POST bodies and WebSocket opens still wait on a later fork commit.
 
 ## Related projects
 

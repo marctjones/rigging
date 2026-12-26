@@ -25,6 +25,12 @@ pub struct Policy {
 impl Policy {
     /// Compass defaults: TCP, UDP, and WebRTC off. Tor, file, and Unix on.
     /// Pipe stays off until the pipe egress can open a connection.
+    pub fn compass_default() -> Self {
+        Self::compass()
+    }
+
+    /// Compass defaults: TCP, UDP, and WebRTC off. Tor, file, and Unix on.
+    /// Pipe stays off until the pipe egress can open a connection.
     pub fn compass() -> Self {
         Self {
             file: true,
@@ -37,6 +43,11 @@ impl Policy {
             onion_to_tor: true,
             block_hosts: Vec::new(),
         }
+    }
+
+    /// Harbor defaults: local Unix only. Pipe stays off until that egress exists.
+    pub fn harbor_local() -> Self {
+        Self::harbor()
     }
 
     /// Harbor defaults: local Unix only. Pipe stays off until that egress exists.
@@ -260,6 +271,16 @@ mod tests {
         assert!(!Policy::compass().pipe);
         assert!(!Policy::harbor().pipe);
         assert!(select_egress(&parse("http::pipe///myapp/api"), &Policy::compass()).is_err());
+    }
+
+    #[test]
+    fn compass_and_harbor_aliases_match_the_named_defaults() {
+        assert_eq!(Policy::compass_default(), Policy::compass());
+        assert_eq!(Policy::harbor_local(), Policy::harbor());
+        assert!(!Policy::compass_default().udp);
+        assert!(!Policy::compass_default().webrtc);
+        assert!(!Policy::harbor_local().tcp);
+        assert!(!Policy::harbor_local().tor);
     }
 
     #[test]
