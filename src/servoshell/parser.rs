@@ -4,10 +4,10 @@
 
 //! URL parsing for the Rigging embed host.
 //!
-//! Extended URLs such as `http::unix///tmp/app.sock/` and `http::tor//example.onion/`
-//! are split into a Servo URL plus the transport Servo should use for the load.
-//! Transports Servo cannot dial, including named pipes, are rejected. They are
-//! not rewritten onto TCP.
+//! Every startup URL goes through [`TransportUrl`]. Extended URLs such as
+//! `http::unix///tmp/app.sock/` and `http::tor//example.onion/` keep their
+//! transport. Ordinary `http://` and `https://` URLs use TCP, and `.onion`
+//! hosts use Tor. Transports Servo cannot dial are rejected.
 
 use servo::{RequestTransport, ServoUrl};
 
@@ -27,34 +27,22 @@ pub fn get_default_url(url: Option<&str>) -> (ServoUrl, RequestTransport, Option
         return blank_page();
     };
 
-    if url_str.contains("::") {
-        if let Ok(transport_url) = TransportUrl::parse(url_str) {
-            let Some(transport) = request_transport(transport_url.transport()) else {
-                eprintln!(
-                    "[Parser] Rejected {} URL: Servo cannot load that transport",
-                    transport_url.transport()
-                );
-                return blank_page();
-            };
-            let socket_path = transport_url.unix_socket_path().map(str::to_string);
-            let servo_url = ServoUrl::from_url(transport_url.url().clone());
-            return (servo_url, transport, socket_path);
-        }
-    }
-
-    let servo_url = ServoUrl::parse(url_str).unwrap_or_else(|error| {
-        eprintln!("[Parser] Failed to parse URL: {error}");
-        ServoUrl::parse("about:blank").unwrap()
-    });
-    let transport = if servo_url
-        .host_str()
-        .is_some_and(|host| host.ends_with(".onion"))
-    {
-        RequestTransport::Tor
-    } else {
-        RequestTransport::Tcp
+    let Ok(transport_url) = TransportUrl::parse(url_str) else {
+        eprintln!("[Parser] Failed to parse URL");
+        return blank_page();
     };
-    (servo_url, transport, None)
+
+    let Some(transport) = request_transport(transport_url.transport()) else {
+        eprintln!(
+            "[Parser] Rejected {} URL: Servo cannot load that transport",
+            transport_url.transport()
+        );
+        return blank_page();
+    };
+
+    let socket_path = transport_url.unix_socket_path().map(str::to_string);
+    let servo_url = ServoUrl::from_url(transport_url.url().clone());
+    (servo_url, transport, socket_path)
 }
 
 fn request_transport(transport: Transport) -> Option<RequestTransport> {
@@ -104,5 +92,24 @@ mod tests {
         let (onion, tor, _) = get_default_url(Some("http::tor//example.onion/"));
         assert_eq!(tor, RequestTransport::Tor);
         assert_eq!(onion.host_str(), Some("example.onion"));
+    }
+
+    #[test]
+    fn ordinary_https_uses_tcp_and_onion_uses_tor() {
+        let (https, tcp, _) = get_default_url(Some("https://example.com/"));
+        assert_eq!(tcp, RequestTransport::Tcp);
+        assert_eq!(https.host_str(), Some("example.com"));
+
+        let (onion, tor, _) = get_default_url(Some("http://example.onion/"));
+        assert_eq!(tor, RequestTransport::Tor);
+        assert_eq!(onion.host_str(), Some("example.onion"));
+    }
+
+    #[test]
+    fn invalid_url_does_not_fall_back_to_another_parser() {
+        let (url, transport, socket) = get_default_url(Some("http::unknown//example.com/"));
+        assert_eq!(url.as_str(), "about:blank");
+        assert_eq!(transport, RequestTransport::Tcp);
+        assert_eq!(socket, None);
     }
 }

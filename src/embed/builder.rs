@@ -123,10 +123,8 @@ impl BrowserBuilder {
 
     /// Validate the configuration before running
     fn validate_config(&self) -> Result<(), EmbedError> {
-        // Check URL is not empty
-        if self.config.url.is_empty() {
-            return Err(EmbedError::InvalidUrl("URL cannot be empty".into()));
-        }
+        crate::TransportUrl::parse(&self.config.url)
+            .map_err(|error| EmbedError::InvalidUrl(error.to_string()))?;
 
         // Check window size is reasonable
         if self.config.width == 0 || self.config.height == 0 {
@@ -182,6 +180,18 @@ mod tests {
         let builder = BrowserBuilder::new().url("");
         let result = builder.validate_config();
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_validate_extended_unix_url() {
+        let builder = BrowserBuilder::new().url("http::unix///tmp/app.sock/api");
+        assert!(builder.validate_config().is_ok());
+    }
+
+    #[test]
+    fn test_validate_unknown_transport() {
+        let builder = BrowserBuilder::new().url("http::unknown//example.com/");
+        assert!(builder.validate_config().is_err());
     }
 
     #[test]

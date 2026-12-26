@@ -20,7 +20,8 @@ use log::{debug, info, warn};
 fn warn_tor_dialer(error: &crate::types::TransportError) {
     warn!("Could not install the in-process Tor dialer: {error}");
 }
-use servo::{Opts, Preferences, ServoUrl};
+use crate::TransportUrl;
+use servo::{Opts, Preferences};
 
 /// Run the browser using direct servoshell embedding
 pub fn run_browser(
@@ -34,18 +35,7 @@ pub fn run_browser(
 
     info!("Initializing browser (Servoshell direct embedding)...");
     info!("Window: {}x{}", config.width, config.height);
-    info!("URL: {}", config.url);
-
-    // Convert transport-aware URL to standard URL for Servo's URL parser only
-    // The actual HTTP requests will use the original transport URL via the connector
-    let servo_url_str = convert_transport_url_for_parser(&config.url);
-    info!("URL for Servo parser: {} -> {}", config.url, servo_url_str);
-
-    // Parse URL using Servo's parser
-    let _url = ServoUrl::parse(&servo_url_str)
-        .map_err(|e| EmbedError::InitFailed(format!("Invalid URL '{}': {}", servo_url_str, e)))?;
-
-    info!("Parsed URL successfully, proceeding with Servo initialization...");
+    TransportUrl::parse(&config.url).map_err(|error| EmbedError::InvalidUrl(error.to_string()))?;
 
     // Create servoshell preferences
     let prefs = ServoShellPreferences {
@@ -106,30 +96,4 @@ pub fn run_browser(
 
     info!("Servoshell exited");
     Ok(())
-}
-
-/// Convert transport-aware URL to standard URL for Servo's parser
-///
-/// This is only used for Servo's URL parser which doesn't understand transport prefixes.
-/// The actual HTTP connector receives the original transport URL and handles it correctly.
-///
-/// Examples:
-/// - `http::unix///tmp/app.sock/` -> `http://localhost/`
-/// - `http::tcp//example.com/` -> `http://example.com/`
-/// - `http://example.com/` -> `http://example.com/` (unchanged)
-fn convert_transport_url_for_parser(url: &str) -> String {
-    if url.contains("::unix") {
-        // Unix socket URL - use localhost as placeholder for parser
-        // The connector will parse the actual socket path from the original URL
-        "http://localhost/".to_string()
-    } else if url.contains("::tor") {
-        // Tor URL - convert to standard URL format
-        url.replace("::tor:", "://")
-    } else if url.contains("::tcp") {
-        // TCP URL - remove transport prefix
-        url.replace("::tcp:", "://")
-    } else {
-        // Standard URL - return as-is
-        url.to_string()
-    }
 }
