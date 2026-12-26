@@ -50,15 +50,40 @@ impl TransportUrl {
     /// let url = TransportUrl::parse("http::tor//example.onion/").unwrap();
     /// ```
     pub fn parse(url_str: &str) -> Result<Self, TransportError> {
-        // Check for transport specification: scheme::transport//...
-        if let Some((scheme_transport, rest)) = url_str.split_once("//") {
-            if let Some((scheme, transport_str)) = scheme_transport.split_once("::") {
-                // Explicit transport specified
-                let transport = Transport::from_str(transport_str)
-                    .ok_or_else(|| TransportError::InvalidTransport(transport_str.to_string()))?;
+        let url_str = url_str.trim();
+        if url_str.is_empty() {
+            return Err(TransportError::InvalidUrl("URL cannot be empty".to_string()));
+        }
 
-                return Self::parse_with_transport(scheme, transport, rest);
+        let Some(scheme_end) = url_str.find(':') else {
+            return Err(TransportError::InvalidUrl(
+                "URL is missing a scheme".to_string(),
+            ));
+        };
+        let scheme = &url_str[..scheme_end];
+        if scheme.is_empty() || scheme.contains('/') {
+            return Err(TransportError::InvalidUrl(
+                "URL scheme is invalid".to_string(),
+            ));
+        }
+        let rest = &url_str[scheme_end + 1..];
+
+        // Extended form: scheme::transport//authority/path
+        if let Some(explicit) = rest.strip_prefix(':') {
+            let Some((transport_str, authority)) = explicit.split_once("//") else {
+                return Err(TransportError::InvalidUrl(
+                    "extended URL is missing // after the transport".to_string(),
+                ));
+            };
+            if transport_str.is_empty()
+                || transport_str.contains(':')
+                || transport_str.contains('/')
+            {
+                return Err(TransportError::InvalidTransport(transport_str.to_string()));
             }
+            let transport = Transport::from_str(transport_str)
+                .ok_or_else(|| TransportError::InvalidTransport(transport_str.to_string()))?;
+            return Self::parse_with_transport(scheme, transport, authority);
         }
 
         // Standard URL - parse normally
@@ -205,17 +230,29 @@ impl TransportUrl {
 
     /// Extract socket path from URL path, separating socket file from URL path
     fn extract_socket_path(path: &str) -> (String, String) {
-        // Look for common socket file extensions
-        for ext in &[".sock", ".socket", ".sk"] {
-            if let Some(idx) = path.find(ext) {
+        // Longer extension first so `.socket` is not split as `.sock`.
+        for ext in [".socket", ".sock", ".sk"] {
+            let mut search_from = 0;
+            while let Some(rel) = path[search_from..].find(ext) {
+                let idx = search_from + rel;
                 let end_idx = idx + ext.len();
-                let socket_path = &path[..end_idx];
-                let url_path = if end_idx < path.len() {
-                    &path[end_idx..]
-                } else {
-                    "/"
-                };
-                return (socket_path.to_string(), url_path.to_string());
+                let boundary = path[end_idx..]
+                    .chars()
+                    .next()
+                    .is_none_or(|ch| ch == '/' || ch == '?' || ch == '#');
+                if boundary {
+                    let socket_path = &path[..end_idx];
+                    let rest = &path[end_idx..];
+                    let url_path = if rest.is_empty() {
+                        "/".to_string()
+                    } else if rest.starts_with('?') || rest.starts_with('#') {
+                        format!("/{rest}")
+                    } else {
+                        rest.to_string()
+                    };
+                    return (socket_path.to_string(), url_path);
+                }
+                search_from = idx + 1;
             }
         }
 
@@ -301,20 +338,45 @@ impl TransportUrl {
     }
 }
 
+fn path_query_fragment(url: &Url) -> String {
+    let mut out = url.path().to_string();
+    if let Some(query) = url.query() {
+        out.push('?');
+        out.push_str(query);
+    }
+    if let Some(fragment) = url.fragment() {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    out
+}
+
 impl std::fmt::Display for TransportUrl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.explicit_transport {
             match self.transport {
                 Transport::Unix => {
                     if let Some(ref socket) = self.unix_socket_path {
-                        write!(f, "{}::unix//{}{}", self.original_scheme, socket, self.url.path())
+                        write!(
+                            f,
+                            "{}::unix//{}{}",
+                            self.original_scheme,
+                            socket,
+                            path_query_fragment(&self.url)
+                        )
                     } else {
                         write!(f, "{}", self.url)
                     }
                 }
                 Transport::NamedPipe => {
                     if let Some(ref pipe) = self.named_pipe_path {
-                        write!(f, "{}::pipe//{}{}", self.original_scheme, pipe, self.url.path())
+                        write!(
+                            f,
+                            "{}::pipe//{}{}",
+                            self.original_scheme,
+                            pipe,
+                            path_query_fragment(&self.url)
+                        )
                     } else {
                         write!(f, "{}", self.url)
                     }
@@ -404,5 +466,64 @@ mod tests {
 
         let normal = TransportUrl::parse("http://example.com/").unwrap();
         assert!(!normal.requires_tor());
+    }
+
+    #[test]
+    fn unix_socket_extension_is_not_split_early() {
+        let url = TransportUrl::parse("http::unix///tmp/app.socket/api").unwrap();
+        assert_eq!(url.unix_socket_path(), Some("/tmp/app.socket"));
+        assert_eq!(url.path(), "/api");
+    }
+
+    #[test]
+    fn unix_url_keeps_query_and_fragment() {
+        let url = TransportUrl::parse("http::unix///tmp/app.sock/api?x=1#top").unwrap();
+        assert_eq!(url.unix_socket_path(), Some("/tmp/app.sock"));
+        assert_eq!(url.path(), "/api");
+        assert_eq!(url.url().query(), Some("x=1"));
+        assert_eq!(url.url().fragment(), Some("top"));
+        assert_eq!(url.to_string(), "http::unix///tmp/app.sock/api?x=1#top");
+    }
+
+    #[test]
+    fn ordinary_url_with_colons_in_the_path_stays_tcp() {
+        let url = TransportUrl::parse("https://example.com/a::b").unwrap();
+        assert_eq!(url.transport(), Transport::Tcp);
+        assert!(!url.is_explicit_transport());
+    }
+
+    #[test]
+    fn unknown_transport_is_rejected() {
+        let err = TransportUrl::parse("http::unknown//example.com/").unwrap_err();
+        assert!(matches!(err, TransportError::InvalidTransport(_)));
+    }
+
+    #[test]
+    fn extended_url_without_slashes_is_rejected() {
+        let err = TransportUrl::parse("http::unix/tmp/app.sock").unwrap_err();
+        assert!(matches!(err, TransportError::InvalidUrl(_)));
+    }
+
+    #[test]
+    fn empty_url_is_rejected() {
+        let err = TransportUrl::parse("   ").unwrap_err();
+        assert!(matches!(err, TransportError::InvalidUrl(_)));
+    }
+
+    #[test]
+    fn about_blank_parses_as_a_standard_url() {
+        let url = TransportUrl::parse("about:blank").unwrap();
+        assert_eq!(url.scheme(), "about");
+        assert_eq!(url.transport(), Transport::Tcp);
+        assert!(!url.is_explicit_transport());
+    }
+
+    #[test]
+    fn named_pipe_url_keeps_pipe_transport() {
+        let url = TransportUrl::parse("http::pipe//myapp/api").unwrap();
+        assert_eq!(url.transport(), Transport::NamedPipe);
+        assert_eq!(url.named_pipe_path(), Some(r"\\.\pipe\myapp"));
+        assert_eq!(url.path(), "/api");
+        assert!(url.is_local());
     }
 }

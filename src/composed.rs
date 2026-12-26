@@ -112,9 +112,7 @@ impl ComposedConnector {
             Transport::Tor => {
                 #[cfg(feature = "tor")]
                 {
-                    let socket_path = self.config.tor_socket.clone()
-                        .ok_or(TransportError::TorNotAvailable)?;
-                    Ok(ConnectorType::Tor(TorConnector::with_socket(socket_path)))
+                    Ok(ConnectorType::Tor(TorConnector::new()))
                 }
                 #[cfg(not(feature = "tor"))]
                 {

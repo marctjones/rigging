@@ -85,6 +85,8 @@ pub fn run_browser(
     // Set screen size (WIDTHxHEIGHT format)
     cmd.arg(format!("--screen-size={}x{}", config.width, config.height));
 
+    crate::TransportUrl::parse(&config.url).map_err(|error| EmbedError::InvalidUrl(error.to_string()))?;
+
     // Add the URL
     cmd.arg(&config.url);
 

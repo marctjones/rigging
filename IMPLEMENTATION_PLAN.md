@@ -67,9 +67,9 @@ Not done, or only partly true:
 - `BrowserConfig::unix_only()` stores `allowed_transports`, but the Servo backend never reads that field or `connector_config`
 - Harbor deny of TCP, UDP, and IP is not enforced. A Unix connector default is not that deny
 - Compass per-transport hard off is not implemented in the embed path
-- Servo crates are path dependencies on `/home/marc/servo` (`libservo`, not `servo`)
-- Fork integration branch is `develop` at `4b87d3a` (Servo 0.9.0). Current Rigging does not yet build that tree: package name, `with_connector`, and Tor hop all disagree
-- `develop` Tor is SOCKS5 over TCP to localhost. Rigging `TorConnector` uses Corsair Unix-socket IPC
+- Servo pin is `marctjones/servo` `develop` at `4572e4c`. `cargo check --features servo,tor` succeeds
+- Rigging `TorConnector` bootstraps Arti in-process and installs that client as Servo's Tor dialer
+- Harbor deny of TCP, UDP, and IP is still not enforced in the embed path
 - Harbor troubleshooting as of 2026-05-13: HTTP over Unix sockets succeeds (200 OK), window still blank. The May 13 rendering commit has no follow-up in this repo confirming a painted page
 - Painted page content is still unconfirmed
 - `egui-winit` is still a Servo-feature dependency even though Rigging strips egui chrome

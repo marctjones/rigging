@@ -15,7 +15,7 @@ use servo::Opts;
 use servo::Preferences;
 use servo::ServoUrl;
 use servo::UserScript;
-use servo::{EventLoopWaker, ServoBuilder};
+use servo::{EventLoopWaker, RequestTransport, ServoBuilder};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
@@ -45,6 +45,8 @@ pub struct App {
     waker: Box<dyn EventLoopWaker>,
     event_loop_proxy: Option<EventLoopProxy<AppEvent>>,
     initial_url: ServoUrl,
+    initial_transport: RequestTransport,
+    initial_socket_path: Option<String>,
     t_start: Instant,
     t: Instant,
     state: AppState,
@@ -57,7 +59,8 @@ impl App {
         servo_shell_preferences: ServoShellPreferences,
         event_loop: &ServoShellEventLoop,
     ) -> Self {
-        let initial_url = get_default_url(servo_shell_preferences.url.as_deref());
+        let (initial_url, initial_transport, initial_socket_path) =
+            get_default_url(servo_shell_preferences.url.as_deref());
 
         let t = Instant::now();
         App {
@@ -67,6 +70,8 @@ impl App {
             waker: event_loop.create_event_loop_waker(),
             event_loop_proxy: event_loop.event_loop_proxy(),
             initial_url: initial_url.clone(),
+            initial_transport,
+            initial_socket_path,
             t_start: t,
             t,
             state: AppState::Initializing,
@@ -107,41 +112,12 @@ impl App {
         // );
 
         info!("   Building Servo...");
-        let mut servo_builder = ServoBuilder::default()
+        let servo_builder = ServoBuilder::default()
             .opts(self.opts.clone())
             .preferences(self.preferences.clone())
             // .user_content_manager(user_content_manager)  // TODO: API changed
             // .protocol_registry(protocol_registry)  // TODO: Add back once protocols work
             .event_loop_waker(self.waker.clone());
-
-        // Inject custom connector if requested (for transport-aware URLs)
-        #[cfg(feature = "unix")]
-        if self.servoshell_preferences.use_custom_connector {
-            info!("   Enabling custom Unix connector");
-            use crate::unix_connector::UnixConnector;
-            use crate::TransportUrl;
-
-            // Parse the original URL to extract socket path
-            let connector = if let Some(url_str) = &self.servoshell_preferences.url {
-                if let Ok(transport_url) = TransportUrl::parse(url_str) {
-                    if let Some(socket_path) = transport_url.unix_socket_path() {
-                        info!("   Unix socket path from URL: {}", socket_path);
-                        UnixConnector::new(socket_path)
-                    } else {
-                        info!("   Using dynamic Unix connector");
-                        UnixConnector::dynamic()
-                    }
-                } else {
-                    info!("   Using dynamic Unix connector");
-                    UnixConnector::dynamic()
-                }
-            } else {
-                info!("   Using dynamic Unix connector");
-                UnixConnector::dynamic()
-            };
-
-            servo_builder = servo_builder.with_connector(connector);
-        }
 
         info!("   Creating platform window...");
         let platform_window =
@@ -167,7 +143,12 @@ impl App {
             self.servoshell_preferences.clone(),
             self.waker.clone(),
         ));
-        running_state.create_window(platform_window, self.initial_url.as_url().clone());
+        running_state.create_window(
+            platform_window,
+            self.initial_url.as_url().clone(),
+            self.initial_transport,
+            self.initial_socket_path.clone(),
+        );
         info!("   ✓ Window created with initial URL");
 
         self.state = AppState::Running(running_state);
@@ -310,10 +291,10 @@ fn load_userscripts(userscripts_directory: Option<&Path>) -> std::io::Result<Vec
             .collect::<Result<Vec<_>, _>>()?;
         files.sort_unstable();
         for file in files {
-            userscripts.push(UserScript {
-                script: std::fs::read_to_string(&file)?,
-                source_file: Some(file),
-            });
+            userscripts.push(UserScript::new(
+                std::fs::read_to_string(&file)?,
+                Some(file),
+            ));
         }
     }
     Ok(userscripts)

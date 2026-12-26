@@ -41,14 +41,15 @@ pub fn run_browser(
     debug!("Window: {}x{}", config.width, config.height);
     debug!("URL: {}", config.url);
 
-    // Check for transport-aware URLs - webview backend does not support them
-    if config.url.contains("::unix//") || config.url.contains("::tor//") || config.url.contains("::pipe//") {
+    let parsed = crate::TransportUrl::parse(&config.url)
+        .map_err(|error| EmbedError::InvalidUrl(error.to_string()))?;
+    if parsed.transport() != crate::Transport::Tcp || parsed.is_explicit_transport() {
         return Err(EmbedError::InvalidUrl(
-            format!("WebView backend does not support transport-aware URLs (found: {}). Use Servo backend with 'servo' feature.", config.url)
+            "WebView backend supports ordinary TCP URLs only".to_string(),
         ));
     }
 
-    let url = &config.url;
+    let url = parsed.as_str();
     info!("Loading URL: {}", url);
 
     // Create event loop

@@ -14,8 +14,9 @@ use crate::servoshell::desktop::app::App;
 use crate::servoshell::desktop::event_loop::ServoShellEventLoop;
 use crate::servoshell::stubs::ServoShellPreferences;
 use euclid::Size2D;
-use log::{debug, info};
-use servo::{Opts, Preferences, ServoUrl};
+use log::info;
+
+use servo::{Opts, Preferences};
 
 /// Run the browser using direct servoshell embedding
 pub fn run_browser(
@@ -29,18 +30,8 @@ pub fn run_browser(
 
     info!("Initializing browser (Servoshell direct embedding)...");
     info!("Window: {}x{}", config.width, config.height);
-    info!("URL: {}", config.url);
-
-    // Convert transport-aware URL to standard URL for Servo's URL parser only
-    // The actual HTTP requests will use the original transport URL via the connector
-    let servo_url_str = convert_transport_url_for_parser(&config.url);
-    info!("URL for Servo parser: {} -> {}", config.url, servo_url_str);
-
-    // Parse URL using Servo's parser
-    let _url = ServoUrl::parse(&servo_url_str)
-        .map_err(|e| EmbedError::InitFailed(format!("Invalid URL '{}': {}", servo_url_str, e)))?;
-
-    info!("Parsed URL successfully, proceeding with Servo initialization...");
+    crate::ParsedUrl::parse(&config.url)
+        .map_err(|error| EmbedError::InvalidUrl(error.to_string()))?;
 
     // Create servoshell preferences
     let prefs = ServoShellPreferences {
@@ -49,8 +40,8 @@ pub fn run_browser(
         height: Some(config.height),
         headless: config.headless,
         webdriver_port: None,
-        exit_after_stable_image: false,
-        output_image_path: None,
+        exit_after_stable_image: config.screenshot_path.is_some(),
+        output_image_path: config.screenshot_path.clone(),
         initial_window_size: Size2D::new(config.width, config.height),
         device_pixel_ratio_override: None,
         screen_size_override: None,
@@ -62,6 +53,11 @@ pub fn run_browser(
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .ok(); // Ignore error if already installed
+
+    let policy = crate::Policy::from_allowed_transports(config.allowed_transports.as_deref());
+    crate::install_servo_network(policy).map_err(|error| {
+        EmbedError::InitFailed(format!("Could not install Rigging network: {error}"))
+    })?;
 
     // Create Servo opts
     let opts = Opts::default();
@@ -96,30 +92,4 @@ pub fn run_browser(
 
     info!("Servoshell exited");
     Ok(())
-}
-
-/// Convert transport-aware URL to standard URL for Servo's parser
-///
-/// This is only used for Servo's URL parser which doesn't understand transport prefixes.
-/// The actual HTTP connector receives the original transport URL and handles it correctly.
-///
-/// Examples:
-/// - `http::unix///tmp/app.sock/` -> `http://localhost/`
-/// - `http::tcp//example.com/` -> `http://example.com/`
-/// - `http://example.com/` -> `http://example.com/` (unchanged)
-fn convert_transport_url_for_parser(url: &str) -> String {
-    if url.contains("::unix") {
-        // Unix socket URL - use localhost as placeholder for parser
-        // The connector will parse the actual socket path from the original URL
-        "http://localhost/".to_string()
-    } else if url.contains("::tor") {
-        // Tor URL - convert to standard URL format
-        url.replace("::tor:", "://")
-    } else if url.contains("::tcp") {
-        // TCP URL - remove transport prefix
-        url.replace("::tcp:", "://")
-    } else {
-        // Standard URL - return as-is
-        url.to_string()
-    }
 }

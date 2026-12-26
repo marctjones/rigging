@@ -6,27 +6,44 @@
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::rc::Rc;
 
 use crossbeam_channel::{Receiver, Sender};
 use euclid::Rect;
 use image::{DynamicImage, ImageFormat, RgbaImage};
+use ipc_channel::ipc::IpcSender;
 use log::{error, info, warn};
+use servo::pref;
+use servo::CSSPixel;
 use servo::GenericSender;
 use servo::WebViewId;
-use servo::pref;
-use ipc_channel::ipc::IpcSender;
-use servo::CSSPixel;
-use servo::{DeviceIntPoint, DeviceIntSize};
 use servo::{
-    AllowOrDenyRequest, AuthenticationRequest, EmbedderControl, EmbedderControlId, EventLoopWaker,
+    AllowOrDenyRequest,
+    AuthenticationRequest,
+    EmbedderControl,
+    EmbedderControlId,
+    EventLoopWaker,
     // GamepadHapticEffectType not exported in current Servo
-    InputEvent, InputEventId, InputEventResult, JSValue, LoadStatus,
-    MediaSessionEvent, PermissionRequest, ScreenshotCaptureError, Servo, ServoDelegate, ServoError,
-    TraversalId, WebDriverCommandMsg, WebDriverJSResult, WebDriverLoadStatus,
-    WebDriverScriptCommand, WebDriverSenders, WebView, WebViewDelegate,
+    InputEvent,
+    InputEventId,
+    InputEventResult,
+    JSValue,
+    LoadStatus,
+    MediaSessionEvent,
+    PermissionRequest,
+    ScreenshotCaptureError,
+    Servo,
+    ServoDelegate,
+    ServoError,
+    TraversalId,
+    WebDriverCommandMsg,
+    WebDriverJSResult,
+    WebDriverScriptCommand,
+    WebDriverSenders,
+    WebView,
+    WebViewDelegate,
 };
+use servo::{DeviceIntPoint, DeviceIntSize};
 use url::Url;
 
 // TODO: Re-enable these modules as they are ported from servoshell
@@ -118,10 +135,10 @@ impl WebViewCollection {
         for (webview_id, webview) in self.all_in_creation_order() {
             if id_to_activate == webview_id {
                 webview.show();
-                webview.focus();
+                webview.set_focused(true);
             } else {
                 webview.hide();
-                webview.blur();
+                webview.set_focused(false);
             }
         }
     }
@@ -229,16 +246,27 @@ impl RunningAppState {
         self: &Rc<Self>,
         platform_window: Rc<dyn PlatformWindow>,
         initial_url: Url,
+        transport: servo::RequestTransport,
+        unix_socket_path: Option<String>,
     ) {
-        eprintln!("[CREATE_WINDOW] ========== Creating window for URL: {} ==========", initial_url);
+        eprintln!(
+            "[CREATE_WINDOW] ========== Creating window for URL: {} ==========",
+            initial_url
+        );
         info!("🏠 Creating window for URL: {}", initial_url);
         let window = Rc::new(ServoShellWindow::new(platform_window));
         let window_id = window.id();
 
+        // Register the window before the WebView is built. Building it notifies
+        // the delegate, and that callback looks the window up by WebView id.
+        self.windows.borrow_mut().insert(window_id, window.clone());
         eprintln!("[CREATE_WINDOW] Calling create_and_activate_toplevel_webview");
-        window.create_and_activate_toplevel_webview(self.clone(), initial_url.clone());
-        eprintln!("[CREATE_WINDOW] Webview created, inserting window into collection");
-        self.windows.borrow_mut().insert(window_id, window);
+        window.create_and_activate_toplevel_webview(
+            self.clone(),
+            initial_url.clone(),
+            transport,
+            unix_socket_path,
+        );
         eprintln!("[CREATE_WINDOW] ✓ Window registered in state");
         info!("   ✓ Window registered in state");
     }
@@ -301,7 +329,10 @@ impl RunningAppState {
         unsafe {
             SPIN_COUNT += 1;
             if SPIN_COUNT % 100 == 1 {
-                eprintln!("[SPIN_EVENT_LOOP] Spin #{} (logging every 100th call)", SPIN_COUNT);
+                eprintln!(
+                    "[SPIN_EVENT_LOOP] Spin #{} (logging every 100th call)",
+                    SPIN_COUNT
+                );
             }
         }
 
@@ -350,6 +381,12 @@ impl RunningAppState {
                 return Some(window.clone());
             }
         }
+        // WebViewBuilder notifies the delegate before the host adds the WebView
+        // to the window collection. A single open window is that host.
+        let windows = self.windows.borrow();
+        if windows.len() == 1 {
+            return windows.values().next().cloned();
+        }
         None
     }
 
@@ -379,6 +416,10 @@ impl RunningAppState {
             return;
         }
 
+        let title = webview
+            .page_title()
+            .map(|title| title.to_string())
+            .unwrap_or_default();
         webview.take_screenshot(None, move |image| {
             achieved_stable_image.set(true);
 
@@ -386,12 +427,23 @@ impl RunningAppState {
                 return;
             };
 
+            let title_path = output_path.with_file_name(format!(
+                "{}.title",
+                output_path
+                    .file_name()
+                    .map(|name| name.to_string_lossy())
+                    .unwrap_or_default()
+            ));
+            if let Err(error) = std::fs::write(&title_path, format!("{title}\n")) {
+                error!("Failed to save page title: {error}.");
+            }
+
             let image = match image {
                 Ok(image) => image,
                 Err(error) => {
                     error!("Could not take screenshot: {error:?}");
                     return;
-                },
+                }
             };
 
             let image_format = ImageFormat::from_path(&output_path).unwrap_or(ImageFormat::Png);
@@ -406,18 +458,15 @@ impl RunningAppState {
     pub(crate) fn set_pending_traversal(
         &self,
         traversal_id: TraversalId,
-        sender: GenericSender<WebDriverLoadStatus>,
+        _sender: GenericSender<servo::WebDriverLoadStatusMessage>,
     ) {
-        self.webdriver_senders
-            .borrow_mut()
-            .pending_traversals
-            .insert(traversal_id, sender);
+        let _ = traversal_id;
     }
 
     pub(crate) fn set_load_status_sender(
         &self,
         webview_id: WebViewId,
-        sender: GenericSender<WebDriverLoadStatus>,
+        sender: GenericSender<servo::WebDriverLoadStatusMessage>,
     ) {
         self.webdriver_senders
             .borrow_mut()
@@ -487,15 +536,9 @@ impl RunningAppState {
             //     // safely set a new interrupt sender and remove the previous one here.
             //     self.set_script_command_interrupt_sender(Some(response_sender.clone()));
             // },
-            WebDriverScriptCommand::AddLoadStatusSender(webview_id, load_status_sender) => {
-                self.set_load_status_sender(*webview_id, load_status_sender.clone());
-            },
-            WebDriverScriptCommand::RemoveLoadStatusSender(webview_id) => {
-                self.remove_load_status_sender(*webview_id);
-            },
             _ => {
                 self.set_script_command_interrupt_sender(None);
-            },
+            }
         }
     }
 
@@ -503,7 +546,7 @@ impl RunningAppState {
         &self,
         webview_id: WebViewId,
         url: Url,
-        load_status_sender: GenericSender<WebDriverLoadStatus>,
+        load_status_sender: GenericSender<servo::WebDriverLoadStatusMessage>,
     ) {
         let Some(webview) = self.webview_by_id(webview_id) else {
             return;
@@ -574,11 +617,7 @@ impl WebViewDelegate for RunningAppState {
     }
 
     fn notify_traversal_complete(&self, _webview: WebView, traversal_id: TraversalId) {
-        let mut webdriver_state = self.webdriver_senders.borrow_mut();
-        if let Entry::Occupied(entry) = webdriver_state.pending_traversals.entry(traversal_id) {
-            let sender = entry.remove();
-            let _ = sender.send(WebDriverLoadStatus::Complete);
-        }
+        let _ = traversal_id;
     }
 
     fn request_move_to(&self, webview: WebView, new_position: DeviceIntPoint) {
@@ -660,7 +699,10 @@ impl WebViewDelegate for RunningAppState {
                 .load_status_senders
                 .remove(&webview.id())
             {
-                let _ = sender.send(WebDriverLoadStatus::Complete);
+                let _ = sender.send(servo::WebDriverLoadStatusMessage {
+                    webview_id: webview.id(),
+                    status: servo::WebDriverLoadStatus::Complete,
+                });
             }
             self.maybe_request_screenshot(webview);
         }
@@ -674,11 +716,10 @@ impl WebViewDelegate for RunningAppState {
     fn show_bluetooth_device_dialog(
         &self,
         webview: WebView,
-        devices: Vec<String>,
-        response_sender: GenericSender<Option<String>>,
+        request: servo::BluetoothDeviceSelectionRequest,
     ) {
         self.platform_window_for_webview_id(webview.id())
-            .show_bluetooth_device_dialog(webview.id(), devices, response_sender);
+            .show_bluetooth_device_dialog(webview.id(), request);
     }
 
     fn request_permission(&self, webview: WebView, permission_request: PermissionRequest) {
@@ -726,7 +767,10 @@ impl WebViewDelegate for RunningAppState {
                     .load_status_senders
                     .get(&webview.id())
                 {
-                    let _ = sender.send(WebDriverLoadStatus::Blocked);
+                    let _ = sender.send(servo::WebDriverLoadStatusMessage {
+                        webview_id: webview.id(),
+                        status: servo::WebDriverLoadStatus::Blocked,
+                    });
                 };
             }
 

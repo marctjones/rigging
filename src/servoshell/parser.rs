@@ -2,49 +2,65 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Stub for URL parsing (TODO: port from servoshell)
+//! URL parsing for the Rigging embed host.
+//!
+//! Startup URLs go through Rigging's parser and stay in their original form.
+//! Servo receives that spelling. Policy and egress run later, inside Rigging.
 
-use servo::ServoUrl;
+use servo::{RequestTransport, ServoUrl};
 
-/// Get default URL from optional string
-///
-/// Handles transport-aware URLs by converting them for Servo's parser.
-/// The actual HTTP requests will use the original transport URL via the connector.
-pub fn get_default_url(url: Option<&str>) -> ServoUrl {
-    match url {
-        Some(url_str) => {
-            // Convert transport-aware URLs for Servo's parser
-            let converted_url = convert_transport_url_for_parser(url_str);
-
-            eprintln!("[Parser] Original URL: {}", url_str);
-            eprintln!("[Parser] Converted URL: {}", converted_url);
-
-            ServoUrl::parse(&converted_url).unwrap_or_else(|e| {
-                eprintln!("[Parser] Failed to parse URL '{}': {}", converted_url, e);
-                ServoUrl::parse("about:blank").unwrap()
-            })
-        }
-        None => ServoUrl::parse("about:blank").unwrap(),
-    }
+fn blank_page() -> (ServoUrl, RequestTransport, Option<String>) {
+    (
+        ServoUrl::parse("about:blank").unwrap(),
+        RequestTransport::Tcp,
+        None,
+    )
 }
 
-/// Convert transport-aware URL to standard URL for Servo's parser
-///
-/// This is only used for Servo's URL parser which doesn't understand transport prefixes.
-/// The actual HTTP connector receives the original transport URL and handles it correctly.
-fn convert_transport_url_for_parser(url: &str) -> String {
-    if url.contains("::unix") {
-        // Unix socket URL - use localhost as placeholder for parser
-        // The connector will parse the actual socket path from the original URL
-        "http://localhost/".to_string()
-    } else if url.contains("::tor") {
-        // Tor URL - convert to standard URL format
-        url.replace("::tor:", "://")
-    } else if url.contains("::tcp") {
-        // TCP URL - remove transport prefix
-        url.replace("::tcp:", "://")
-    } else {
-        // Standard URL - return as-is
-        url.to_string()
+/// Parse the startup URL into the Servo URL, transport, and optional Unix socket path.
+pub fn get_default_url(url: Option<&str>) -> (ServoUrl, RequestTransport, Option<String>) {
+    let Some(url_str) = url else {
+        return blank_page();
+    };
+
+    let Ok(parsed) = crate::ParsedUrl::parse(url_str) else {
+        eprintln!("[Parser] Failed to parse URL");
+        return blank_page();
+    };
+
+    let Ok(servo_url) = ServoUrl::parse(&parsed.serialize()) else {
+        eprintln!("[Parser] Failed to parse URL");
+        return blank_page();
+    };
+    (servo_url, RequestTransport::Tcp, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extended_urls_keep_their_original_spelling() {
+        let _ = crate::install_servo_network(crate::Policy::harbor());
+        let (url, _, socket) = get_default_url(Some("http::unix///tmp/app.sock/api"));
+        assert_eq!(url.as_str(), "http::unix///tmp/app.sock/api");
+        assert_eq!(url.host_str(), None);
+        assert_eq!(url.path(), "/tmp/app.sock/api");
+        assert_eq!(socket, None);
+        let reloaded = servo::ServoUrl::from_url(url.as_url().clone());
+        assert_eq!(reloaded.as_str(), "http::unix///tmp/app.sock/api");
+    }
+
+    #[test]
+    fn ordinary_https_keeps_its_host() {
+        let (https, _, _) = get_default_url(Some("https://example.com/"));
+        assert_eq!(https.host_str(), Some("example.com"));
+    }
+
+    #[test]
+    fn invalid_url_does_not_fall_back_to_another_parser() {
+        let (url, _, socket) = get_default_url(Some("http://"));
+        assert_eq!(url.as_str(), "about:blank");
+        assert_eq!(socket, None);
     }
 }

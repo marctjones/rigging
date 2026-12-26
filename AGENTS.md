@@ -21,7 +21,7 @@ Stated by Marc Jones on 2026-12-25:
 - Harbor must be able to **deny TCP, UDP, and IP**.
 - Compass can turn **individual transports hard off**.
 - Corsair is temporary until Arti can be embedded safely in Rigging.
-- The Servo fork integration branch is **`develop` at `4b87d3a`**. Current Rigging does not yet build that tree.
+- The Servo fork integration branch is **`develop` at `4572e4c`**. Rigging builds that tree with `--features servo,tor`.
 
 ## Project overview
 
@@ -108,7 +108,7 @@ let config = BrowserConfig::new("http::unix///tmp/app.sock/")
 BrowserBuilder::new().config(config).run()?;
 ```
 
-`unix_only()` stores `allowed_transports`. The Servo backend does not enforce it yet. New work must make Harbor able to deny TCP, UDP, and IP in the engine, including fallbacks.
+`unix_only()` and `with_transport_restriction` become the process policy. The embed host installs that policy before Servo starts, and leftover Servo dials are refused.
 
 ## Extended URL paths
 
@@ -136,15 +136,11 @@ Corsair stays a separate process only until Arti can be embedded safely in Riggi
 
 ## Servo pin
 
-Integration branch: `marctjones/servo` `develop` at `4b87d3a` (Servo 0.9.0).
+Integration branch: `marctjones/servo` `develop` at `4572e4c` (Servo 0.9.0, URL parser hook, and network hook).
 
-Current Rigging does not build that tree:
+Rigging's `servo` feature git-depends on that revision. `cargo check --features servo,tor` succeeds. Tor in Rigging is in-process Arti. Painted page content is still unconfirmed.
 
-- path deps: `libservo`, `net`, `webdriver_server` under `/home/marc/servo`
-- `ServoBuilder::with_connector` (absent on `develop`)
-- `develop` Tor connector is SOCKS5 to localhost TCP
-
-Do not treat `c0583492d60`, fork `main` from Nov 2025, or `transport-layer` as the current integration pin. Do not claim Rigging already builds `develop` `4b87d3a`.
+Do not treat `c0583492d60`, fork `main` from Nov 2025, `transport-layer`, `4b87d3a`, or `/home/marc/servo` as the current integration pin.
 
 ## Development workflow
 
@@ -251,7 +247,7 @@ Before a change, check Harbor can still start `BrowserBuilder` on a Unix URL, Co
 
 ### 8. Do not cite the wrong Servo tree
 
-Current integration pin is `develop` `4b87d3a`. Current Rigging does not build it. Say so.
+Current integration pin is `develop` `4572e4c`. Say so.
 
 ## Tests
 
