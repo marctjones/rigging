@@ -1,113 +1,44 @@
-# Rigging Phase 2 Progress - Servo Embedding
+# Rigging Phase 2 Progress - Embed host for extended transports
 
-## Summary
+**Last updated:** 25 Dec 2026 (America/New_York)
 
-Started forking servoshell embedding code into Rigging. Made significant progress on initial file structure.
+This note replaces the 27 Jan 2026 snapshot that still described headed mode as a placeholder and Rigging as a "stable embedding API" project.
 
-## Completed ✅
+## Product frame
 
-1. **Directory Structure** - Created `src/servoshell/` and `src/servoshell/desktop/`
-2. **Core Files Copied** (~2,000 lines from servoshell):
-   - `running_app_state.rs` (759 lines) - Core state, WebViewDelegate
-   - `window.rs` (370 lines) - Window abstraction, PlatformWindow trait
-   - `desktop/app.rs` (249 lines) - App struct, ServoBuilder
-   - `desktop/event_loop.rs` (174 lines) - Event loop waking
-   - `desktop/keyutils.rs` (601 lines) - Keyboard event translation
-   - `desktop/headless_window.rs` (163 lines) - Headless rendering
-   - `desktop/headed_window.rs` (minimal placeholder) - TODO: Extract core from 1,350 line original
+Rigging's distinct feature is embedded extended transports and the extended URL path specification. Embedding hosts those transports.
 
-3. **Module Structure** - Created mod.rs files, added to lib.rs with `#[cfg(feature = "servo")]`
+The exported embed API is `BrowserBuilder`, `BrowserConfig`, and `BrowserEvent`. Servo 0.9.0 already exports `servo::WebView`. Internal `src/servoshell/` code may use Servo's own `WebViewDelegate` types.
 
-## In Progress 🔄
+Harbor must be able to deny TCP, UDP, and IP. Compass can turn individual transports hard off. Corsair is temporary until Arti can be embedded safely in Rigging.
 
-**Task #7: Fix imports and module paths**
+The Servo fork integration branch is `develop` at `4b87d3a`. Current Rigging does not yet build that tree.
 
-Current compilation errors show what needs fixing:
-- Import paths: `crate::window` → `crate::servoshell::window`
-- Missing dependencies: Servo, winit, surfman, etc.
-- Missing servoshell modules: prefs, webdriver, GamepadSupport
+## What exists in the tree
 
-## Next Steps 📋
+- `src/servoshell/` and `src/servoshell/desktop/` hold chrome-stripped window and event-loop code
+- Headed window, X11 backend force on Linux, event loop
+- Servo resources init and continuous rendering loop (`6121666`, 13 May 2026)
+- `UnixConnector`, `TcpConnector`, and `TorConnector` as `Service<Uri>`
+- Public host: `BrowserBuilder` / `BrowserConfig` / `BrowserEvent`
+- Harbor can compile with the `servo` feature and open a window
 
-### Immediate (to get compilation working)
+## What is still open
 
-1. **Add Servo dependency** to Cargo.toml (when servo feature enabled):
-   ```toml
-   [dependencies]
-   servo = { git = "https://github.com/servo/servo.git", optional = true }
-   winit = { version = "...", optional = true }
-   surfman = { version = "...", optional = true }
-   # etc.
-   ```
+- Headed embed injects `UnixConnector` only
+- `BrowserConfig::unix_only()` is stored and not enforced
+- Harbor deny of TCP, UDP, and IP is not enforced, including UDP and IP paths the HTTP connector does not own
+- Compass hard-off is not wired
+- Servo remains a path dependency on `/home/marc/servo` (`libservo`)
+- Painted page content is unconfirmed; Harbor troubleshooting recorded HTTP 200 over a Unix socket with a blank window
+- `develop` `4b87d3a` has no `with_connector` and uses SOCKS5 Tor over TCP
 
-2. **Fix import paths** in all copied files:
-   - `running_app_state.rs`: Update imports to use `crate::servoshell::`
-   - `window.rs`: Update imports
-   - `desktop/app.rs`: Update imports
-   - All other files
+## Historical 27 Jan 2026 start
 
-3. **Create missing modules** or stub them out:
-   - `prefs.rs` - Servo preferences (copy or stub)
-   - `webdriver.rs` - WebDriver support (stub for now)
-   - `GamepadSupport` - Gamepad support (stub for now)
-
-4. **Extract headed_window.rs core** (~300 lines from 1,350):
-   - PlatformWindow trait implementation
-   - winit/surfman setup
-   - Event handling (no egui)
-
-### After Compilation Works
-
-5. **Wire Connector trait** into Servo initialization (Task #8)
-6. **Test basic embedding** - Create simple example
-7. **Integration tests** - Verify Harbor can use new embedding API
-
-## Technical Decisions
-
-### Why Servo as subprocess is temporary
-
-Current `embed/servo_backend.rs` launches Servo as subprocess:
-- ✅ **Pro**: Simple, no complex dependencies
-- ❌ **Con**: No control over rendering, networking, events
-
-Phase 2 embeds Servo as library:
-- ✅ **Pro**: Full control, can inject Connector, proper event handling
-- ✅ **Pro**: Better performance, no IPC overhead
-- ❌ **Con**: Complex dependency (WebIDL, Python build scripts, large compile)
-
-### Why fork servoshell instead of importing
-
-We could import servoshell as dependency, but:
-- ❌ servoshell includes browser chrome (toolbar, tabs) we don't want
-- ❌ servoshell APIs not stable for embedding use case
-- ✅ Forking lets us strip browser UI, create stable embedding API
-- ✅ We only need ~2,700 lines, not full 7,939 lines
-
-## Files Modified
-
-- `/home/marc/Projects/rigging/src/lib.rs` - Added servoshell module
-- `/home/marc/Projects/rigging/src/servoshell/mod.rs` - New module
-- `/home/marc/Projects/rigging/src/servoshell/desktop/mod.rs` - New module
-- `/home/marc/Projects/rigging/src/servoshell/*.rs` - Copied from servoshell
-- `/home/marc/Projects/rigging/src/servoshell/desktop/*.rs` - Copied from servoshell
-
-## Estimated Remaining Work
-
-- Fix imports: 2-3 hours
-- Add Servo dependency + configure: 3-4 hours (complex build)
-- Extract headed_window core: 4-6 hours (needs careful reading of 1,350 lines)
-- Wire Connector trait: 2-3 hours
-- Testing/debugging: 4-8 hours
-
-**Total**: ~15-24 hours to complete Phase 2
+On 27 Jan 2026 Phase 2 began by copying servoshell embedding files into `src/servoshell/`. At that moment `headed_window.rs` was still a placeholder, imports were unfinished, and the Servo dependency was not compiling. Later commits extracted the headed window, forced the X11 backend, and added a render loop. Connector injection used `Service<Uri>` and `ServoBuilder::with_connector` on the tree Rigging last built, not a public `Connector` trait with `allows_url`.
 
 ## Related
 
-- Rigging IMPLEMENTATION_PLAN.md - Full Phase 2 plan
-- Harbor IMPLEMENTATION_PLAN.md - Harbor waiting on Phase 2
-- Rigging issue #7 - Servo sync strategy improvements (deferred)
-
----
-
-**Session Date**: 2026-01-27
-**Status**: Phase 2 started, ~25% complete (file structure + copies done, imports/compilation pending)
+- [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md)
+- [DESIGN.md](./DESIGN.md)
+- [PATCHES_STATUS.md](./PATCHES_STATUS.md)

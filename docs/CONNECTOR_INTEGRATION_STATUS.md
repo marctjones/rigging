@@ -1,196 +1,54 @@
 # Connector Integration Status
 
-## Summary
+**Last updated:** 25 Dec 2026 (America/New_York)
 
-We've made significant progress on integrating Rigging's transport-aware connectors with Servo, but there's one remaining architectural challenge to solve.
+## Current design
 
-## What's Complete ✅
+Rigging's distinct feature is embedded extended transports and the extended URL path specification. Connectors host those transports inside the embed.
 
-### 1. Connector Infrastructure (Phase 1 & Early Phase 2)
-- ✅ TransportUrl parsing (http::unix://, http::tor://, etc.)
-- ✅ UnixConnector implements Service<Uri>
-- ✅ TcpConnector implements Service<Uri>
-- ✅ TorConnector implements Service<Uri>
-- ✅ ComposedConnector routes to appropriate connector based on transport type
-- ✅ All connectors work with Hyper/Tower
+Exported names: `TransportUrl`, `UnixConnector`, `BrowserBuilder`. `TcpConnector` and `TorConnector` are public in their modules. There is no exported `Connector` trait or `allows_url`.
 
-### 2. ServoBuilder Integration
-- ✅ `ServoBuilder::with_connector()` method exists (servo.rs:1294-1300)
-- ✅ `custom_connector` field in ServoBuilder (servo.rs:1231)
-- ✅ Custom connector passed from ServoBuilder to new_resource_threads()
-- ✅ Custom connector threaded through to create_http_states()
+Harbor must be able to deny TCP, UDP, and IP. Compass can turn individual transports hard off. Injecting `UnixConnector` is not that policy.
 
-### 3. Connector Creation Function
-- ✅ `create_http_client_with_connector<C>()` exists in net/connector.rs:637
-- ✅ Function accepts generic connector implementing Service<Uri>
-- ✅ Returns properly configured Hyper client
+The Servo fork integration branch is `develop` at `4b87d3a`. **Current Rigging does not yet build that tree.** `develop` `ServoBuilder` has no `with_connector`. The notes below describe connector work on the local `/home/marc/servo` tree Rigging last built.
 
-### 4. Rigging Integration
-- ✅ `servoshell/desktop/app.rs` calls `.with_connector(UnixConnector::dynamic())` (line 118)
-- ✅ Servo embedding code ready to inject connector
+Corsair is temporary until Arti can be embedded safely in Rigging. Current Rigging `TorConnector` uses Corsair Unix-socket IPC. `develop` Tor is SOCKS5 over localhost TCP.
 
-## What Was Completed ✅ (Phase 2.6)
+## Connector code in this crate
 
-### The Type System Solution
+- TransportUrl parsing (`http::unix///...`, `http::tor//...`, and the other extended forms)
+- `UnixConnector` implements `Service<Uri>`
+- `TcpConnector` implements `Service<Uri>`
+- `TorConnector` implements `Service<Uri>`
+- `ComposedConnector` routes based on transport type
 
-**Problem Solved**: `HttpState::client` needed a single type that could handle both default and custom connectors.
+## Last-built Servo tree (`/home/marc/servo`)
 
-**Solution Implemented**: FlexibleConnector enum with manual vtable approach:
+On that tree:
 
-```rust
-// Enum connector supporting both default and custom variants
-pub enum FlexibleConnector {
-    Default(InstrumentedConnector<ProxyConnector>),
-    Custom(Arc<Mutex<Box<dyn DynConnector>>>),
-}
+- `ServoBuilder::with_connector()` was added
+- `custom_connector` was threaded into resource threads and `create_http_states()`
+- `create_http_client_with_connector<C>()` accepted a `Service<Uri>`
+- `src/servoshell/desktop/app.rs` calls `.with_connector(...)` and injects `UnixConnector` only
 
-// Manual vtable trait for type-erasing connections
-pub trait DynConnection: Send + Sync {
-    fn dyn_poll_read(&mut self, cx: &mut Context<'_>, buf: ReadBufCursor<'_>) -> Poll<Result<(), io::Error>>;
-    fn dyn_poll_write(&mut self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<Result<usize, io::Error>>;
-    fn dyn_poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), io::Error>>;
-    fn dyn_poll_shutdown(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), io::Error>>;
-    fn dyn_connected(&self) -> Connected;
-}
+FlexibleConnector on that tree used an enum plus a manual vtable so default and custom connectors could share `ServoClient`.
 
-// Type-erased connection wrapper
-pub struct BoxedConnection {
-    inner: Box<dyn DynConnection>,
-}
+## Policy still open
 
-// FlexibleConnection dispatches to both variants
-pub enum FlexibleConnection {
-    Default(<InstrumentedConnector<ProxyConnector> as Service<Uri>>::Response),
-    Custom(BoxedConnection),
-}
+1. Select TCP, Unix, or Tor from host config instead of always injecting Unix.
+2. Enforce Harbor deny of TCP, UDP, and IP, including DNS, QUIC, WebRTC, and Servo fallbacks.
+3. Enforce Compass hard-off with no silent fallback.
+4. Honor `BrowserConfig.allowed_transports` and `connector_config` in the backend.
+5. Move the hook to whatever `develop` `4b87d3a` can actually compile.
 
-pub type ServoClient = Client<FlexibleConnector, BoxedBody>;
-```
+## Historical next steps from the bring-up notes
 
-**Why This Works**:
-- Single `ServoClient` type for all use cases
-- Zero-cost dispatch for Default variant (direct enum match)
-- Type-erased dispatch for Custom variant (manual vtable)
-- No unsafe code required
-- MutexGuard released before await (avoids Send issues)
-
-### Options to Fix This
-
-**Option 1: Enum-Based Connector Wrapper** (Recommended)
-Create a new connector type that wraps both default and custom:
-```rust
-pub enum FlexibleConnector {
-    Default(InstrumentedConnector<ProxyConnector>),
-    Custom(Box<dyn ServiceTrait>),  // Needs trait object support
-}
-
-pub type ServoClient = Client<FlexibleConnector, BoxedBody>;
-```
-
-**Pros**:
-- Minimal API changes
-- Type-safe
-- No performance impact for default case
-
-**Cons**:
-- Need to implement Service for the enum
-- Slight complexity in connector dispatch
-
-**Option 2: Make HttpState Generic** (Too Invasive)
-```rust
-pub struct HttpState<C> {
-    pub client: Client<C, BoxedBody>,
-    // ...
-}
-```
-
-**Pros**:
-- Most flexible
-
-**Cons**:
-- Requires changing LOTS of code throughout Servo
-- Breaking change to Servo's API
-- Not practical for upstream contribution
-
-**Option 3: Dynamic Dispatch Only** (Performance Cost)
-Use trait objects everywhere:
-```rust
-pub type ServoClient = Client<Box<dyn DynConnector>, BoxedBody>;
-```
-
-**Pros**:
-- Fully dynamic
-
-**Cons**:
-- Performance overhead from dynamic dispatch
-- Hyper doesn't support trait object connectors well
-- Complex lifetime management
-
-## Next Steps (Integration Testing)
-
-FlexibleConnector is now fully implemented in Servo. The remaining work is integration and testing:
-
-1. **Wire up Rigging's Connectors to Servo**:
-   - Test that UnixConnector works with ServoBuilder.with_connector()
-   - Verify ComposedConnector routes correctly
-   - Ensure transport-aware URLs flow through to connectors
-
-2. **Update Rigging's Servo Integration**:
-   - Remove URL conversion hack in `src/embed/servoshell_backend.rs`
-   - Pass ComposedConnector to ServoBuilder in app.rs
-   - Test that `http::unix://` URLs connect via Unix sockets
-
-3. **Test End-to-End with Harbor**:
-   - Start Flask backend on Unix socket
-   - Load page via `http::unix:///tmp/app.sock/`
-   - Verify no TCP connections attempted
-   - Test relative URLs inherit transport from base
-
-4. **Add Transport Restriction Config**:
-   - Implement BrowserConfig.allowed_transports
-   - Reject disallowed transport types at connector level
-   - Add external link detection for Harbor
-
-## Files Modified
-
-### Servo Changes (COMPLETE)
-- ✅ `components/servo/servo.rs` - Added ServoBuilder.with_connector() method
-- ✅ `components/net/resource_thread.rs` - Thread custom_connector through to HTTP client creation
-- ✅ `components/net/connector.rs` - FlexibleConnector with DynConnection manual vtable (~290 lines added)
-
-### Rigging Changes
-- ✅ `src/servoshell/desktop/app.rs` - Calls .with_connector()
-- ✅ `src/unix_connector.rs` - Implements Service<Uri> with dynamic URL parsing
-- ✅ `src/composed.rs` - Routes based on transport type
-
-## Testing Strategy
-
-Once FlexibleConnector is implemented:
-
-1. **Unit Test**: FlexibleConnector dispatch
-2. **Integration Test**: Rigging with UnixConnector
-3. **Full Stack Test**: Harbor loading from Unix socket
-4. **Regression Test**: Standard HTTP still works with default connector
-
-## Estimated Remaining Work
-
-- **FlexibleConnector implementation**: ~100 lines
-- **Service trait implementation**: ~50 lines
-- **Type erasure wrapper**: ~75 lines
-- **Testing**: ~100 lines
-- **Total**: ~325 lines in Servo's net component
-
-## Current Status
-
-✅ **FlexibleConnector COMPLETE** - Custom variant fully implemented with manual vtable approach.
-
-🚧 **Integration Testing IN PROGRESS** - Need to wire up Rigging's connectors and test end-to-end.
-
-The Servo-side infrastructure is complete. Next phase is Rigging-side integration and testing.
+The original status file listed wiring, URL-hack removal, Harbor Unix loads, and `allowed_transports`. Those items remain open except where later commits injected `UnixConnector`. End-to-end painted content is unconfirmed.
 
 ## References
 
-- Servo connector.rs: `/home/marc/servo/components/net/connector.rs`
-- Servo resource_thread.rs: `/home/marc/servo/components/net/resource_thread.rs`
-- Rigging connectors: `/home/marc/Projects/rigging/src/*_connector.rs`
-- Implementation Plan: `/home/marc/Projects/rigging/IMPLEMENTATION_PLAN.md` (Phase 2.5/2.6)
+- Last-built Servo connector.rs: `/home/marc/servo/components/net/connector.rs`
+- Rigging connectors: `src/unix_connector.rs`, `src/tcp_connector.rs`, `src/tor_connector.rs`
+- [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md)
+- [DESIGN.md](../DESIGN.md)
+- [PATCHES_STATUS.md](../PATCHES_STATUS.md)

@@ -1,4 +1,4 @@
-# Rigging - Claude Code Guide
+# Rigging - Agent Guide
 
 **WORKSPACE NOTE**: Rigging is part of the `harbor-workspace`. For cross-project guidance, see `../CLAUDE.md` and `../.claude/rules/workspace.md`.
 
@@ -10,515 +10,283 @@
 
 ---
 
-**IMPORTANT**: Read this ENTIRE document before writing any code. Pay special attention to the "Common Mistakes to Avoid" section.
+Read this entire document before writing any code. Read `IMPLEMENTATION_PLAN.md` and `DESIGN.md` for status and design.
 
-## Before Starting Any Work
+## Product rules
 
-**ALWAYS read `IMPLEMENTATION_PLAN.md` first** to understand:
-- Current project status (what's complete, what's in progress)
-- What phases are blocked and why
-- The specific next tasks to work on
-- Detailed step-by-step implementation plans
+Stated by Marc Jones on 2026-12-25:
 
-The implementation plan has checkboxes showing exactly where we left off.
+- Rigging's distinct feature is **embedded extended transports** and the **extended URL path specification**. Embedding hosts those transports.
+- Document the API this crate **actually exports**. Do not present a private WebView API as the unique product.
+- Harbor must be able to **deny TCP, UDP, and IP**.
+- Compass can turn **individual transports hard off**.
+- Corsair is temporary until Arti can be embedded safely in Rigging.
+- The Servo fork integration branch is **`develop` at `4b87d3a`**. Current Rigging does not yet build that tree.
 
-## Project Overview
+## Project overview
 
-**Rigging is a fork of servoshell's core embedding code**, stripped of browser chrome, with a pluggable networking layer added.
-
-This is critical to understand:
 - **servoshell** = Servo's reference shell (browser UI + embedding code)
-- **Rigging** = servoshell's embedding code only (NO browser UI) + pluggable Connector trait
-- **Harbor** = Rigging + backend management + UDS-only connector (Electron alternative)
-- **Compass** = Rigging + browser UI + Tor connector (privacy browser)
+- **Rigging** = library for extended transports and extended URL paths, plus an embed host for those transports (no browser chrome)
+- **Harbor** = local apps on Rigging; deny TCP, UDP, and IP; Unix sockets today
+- **Compass** = privacy browser on Rigging; per-transport switches; hard off when a transport is disabled
+- **Corsair** = interim Tor process for the current Rigging `TorConnector`
 
-## What Rigging IS vs IS NOT
+## What Rigging is
 
-| Rigging IS | Rigging IS NOT |
+| Rigging is | Rigging is not |
 |------------|----------------|
-| A fork of servoshell's core | A wrapper around Servo |
-| Embedding code only | A browser with UI |
-| Pluggable networking (Connector trait) | Hardcoded to TCP or UDS |
+| Extended transports + extended URL paths | A browser with UI |
+| An embed host for those transports | A unique private WebView product |
 | Shared by Harbor and Compass | Specific to one application |
-| Tracking upstream Servo | A complete Servo fork |
+| A library that tracks a patched Servo `net` | A complete Servo fork |
+
+Servo 0.9.0 already exports `servo::WebView` and `WebViewBuilder`. Do not add a Rigging `WebView` / `WebViewConfig` / `WebViewEvent` surface and call that the product.
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                    APPLICATIONS                                  │
-├─────────────────────────────┬───────────────────────────────────┤
-│         HARBOR              │           COMPASS                  │
-│  - No browser chrome        │  - Full browser chrome             │
-│  - Backend management       │  - Tor integration                 │
-│  - UdsConnector only        │  - TorConnector + TcpConnector     │
-│  - app.toml config          │  - Privacy features                │
-└─────────────────────────────┴───────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    RIGGING                                       │
-│            (forked from servoshell core)                         │
-├─────────────────────────────────────────────────────────────────┤
-│  FROM SERVOSHELL (kept):           STRIPPED (removed):          │
-│  - headed_window.rs (window)       - Toolbar/URL bar            │
-│  - webview.rs (Servo integration)  - Tabs                        │
-│  - app.rs (event loop)             - Bookmarks                   │
-│  - Compositor integration          - History UI                  │
-│  - WebRender setup                 - Preferences UI              │
-│  - EmbedderMethods impl            - Download manager            │
-│  - WindowMethods impl              - Minibrowser UI              │
-├─────────────────────────────────────────────────────────────────┤
-│  ADDED BY RIGGING:                                               │
-│  - Pluggable Connector trait                                     │
-│  - Transport-aware URL parsing (http::unix:, http::pipe:, etc.) │
-│  - UdsConnector (for Harbor)                                     │
-│  - TcpConnector (for Compass standard browsing)                  │
-│  - TorConnector (for Compass .onion sites, via Corsair)          │
-│  - WebView public API                                            │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    SERVO (upstream)                              │
-│              (minimal patches, track upstream)                   │
-├─────────────────────────────────────────────────────────────────┤
-│  USED AS-IS:                       PATCHED (minimal):           │
-│  - WebRender                       - net component:              │
-│  - Stylo (CSS)                       - Connector hook            │
-│  - Layout                            - Transport URL support     │
-│  - Script (DOM + SpiderMonkey)                                   │
-│  - html5ever                                                     │
-│  - Fonts, Canvas, Compositing                                    │
-└─────────────────────────────────────────────────────────────────┘
+Harbor / Compass
+    │  extended URLs + transport policy
+    ▼
+Rigging
+    │  TransportUrl, connectors, BrowserBuilder host
+    ▼
+Servo engine + net patches
 ```
 
-## Repository Structure
+Internal headed embedding lives in `src/servoshell/` (window, event loop, compositor). That code may mention Servo's own `WebView` types. Those names are internal. Applications use the exports below.
+
+## Repository structure
 
 ```
 rigging/
 ├── src/
-│   ├── lib.rs                   # Main library entry point
-│   ├── webview.rs               # WebView public API (from servoshell)
-│   ├── window.rs                # Window management (from servoshell)
-│   ├── app.rs                   # Event loop (from servoshell)
-│   ├── compositor.rs            # Compositor integration (from servoshell)
-│   ├── connector/
-│   │   ├── mod.rs               # Connector trait definition
-│   │   ├── uds.rs               # Unix Domain Socket connector
-│   │   ├── tcp.rs               # TCP connector
-│   │   └── tor.rs               # Tor connector (via Corsair)
-│   └── transport/
-│       ├── mod.rs               # Transport types
-│       └── url.rs               # Transport-aware URL parsing
-├── patches/                     # Git patches for Servo net component
-├── apply-patches.sh             # Apply patches to Servo
-├── regenerate-patches.sh        # Regenerate patches from fork
-├── README.md
+│   ├── lib.rs
+│   ├── transport_url.rs
+│   ├── types.rs
+│   ├── unix_connector.rs
+│   ├── tcp_connector.rs
+│   ├── tor_connector.rs
+│   ├── composed.rs
+│   ├── embed/
+│   └── servoshell/
+├── patches/
+├── apply-patches.sh
+├── regenerate-patches.sh
 ├── DESIGN.md
+├── IMPLEMENTATION_PLAN.md
 └── Cargo.toml
 ```
 
-## Key Design Principles
+## Public API (what the crate exports)
 
-### Rigging is a servoshell Fork
-
-We forked servoshell's embedding code because:
-1. **servoshell already solved the hard problems** - EmbedderMethods, WindowMethods, winit+surfman integration
-2. **We're replacing the shell, not wrapping it** - Harbor and Compass ARE shells
-3. **Easier to track upstream Servo** - Servo stays upstream, we only patch `net`
-
-### Stable API Boundary
-
-Rigging provides a **stable API** for Harbor and Compass:
-
-- **DO NOT** change public types without version bump
-- **DO NOT** expose Servo internal types
-- **DO** add new fields with defaults via builder pattern
-- **DO** keep all Servo-specific code internal
-
-### Public API (STABLE)
+From `src/lib.rs`:
 
 ```rust
-// The Connector trait - key abstraction for pluggable networking
-pub trait Connector: Send + Sync {
-    /// Check if this connector allows the given URL
-    fn allows_url(&self, url: &TransportUrl) -> bool;
+pub use transport_url::TransportUrl;
+pub use types::{Transport, TransportChain, TransportError};
 
-    /// Connect to the given URL
-    fn connect(&self, url: &TransportUrl) -> Result<Box<dyn AsyncReadWrite>, ConnectError>;
-}
+#[cfg(feature = "unix")]
+pub use unix_connector::UnixConnector;
 
-// Built-in connectors
-pub struct UdsConnector;      // Unix Domain Sockets (Harbor)
-pub struct TcpConnector;      // Standard TCP (Compass)
-pub struct TorConnector;      // Tor via Corsair (Compass)
-
-// WebView API
-pub struct WebViewConfig {
-    pub initial_url: String,
-    pub width: u32,
-    pub height: u32,
-    pub device_pixel_ratio: f32,
-}
-
-pub struct WebView { /* contains Servo internals */ }
-
-impl WebView {
-    pub fn new<C: Connector>(config: WebViewConfig, connector: C, window: &Window) -> Result<Self>;
-    pub fn navigate(&mut self, url: &str) -> Result<()>;
-    pub fn tick(&mut self) -> Vec<WebViewEvent>;
-    pub fn resize(&mut self, width: u32, height: u32);
-    pub fn handle_input(&mut self, event: InputEvent);
-    pub fn render(&mut self);
-    pub fn shutdown(self);
-}
-
-pub enum WebViewEvent {
-    TitleChanged(String),
-    UrlChanged(String),
-    LoadStarted,
-    LoadComplete,
-    NavigationRequest { url: String, is_external: bool },
-    Error(String),
-}
+pub use embed::{BrowserBuilder, BrowserConfig, BrowserEvent, EmbedError, is_browser_available};
 ```
 
-### Internal Implementation (MAY CHANGE)
+Modules also export `TcpConnector` (`tcp`), `TorConnector` (`tor`), and `composed::{ComposedConnector, ComposedConfig}`. `rigging::embed` exports `NavigationEvent` and `LoadState`. With `servo`, `embed` re-exports `Transport` and `ComposedConfig`.
 
-These may change between Servo/servoshell versions:
-- Window management internals (from servoshell)
-- Compositor integration
-- Servo trait implementations
-- Private helper functions
+Connectors implement `tower_service::Service<Uri>`.
 
-## Development Workflow
+Do not document or add call sites for names the crate does not export: `WebView` as a Rigging type, `WebViewConfig`, `WebViewEvent`, `UdsConnector`, `Connector::allows_url`.
 
-### Working on Embedding API
+Harbor usage today:
 
-1. Make changes to `src/embed/*.rs`
-2. Run tests: `cargo test`
-3. Build: `cargo build`
+```rust
+use rigging::embed::{BrowserBuilder, BrowserConfig};
 
-### Working on Transport Layer
-
-1. **For Servo patches**: Work in the Servo fork (marctjones/servo)
-   ```bash
-   cd /path/to/servo-fork
-   git checkout transport-layer
-   # Make changes to components/net/
-   git commit -m "Description"
-   ```
-
-2. **Regenerate patches**:
-   ```bash
-   ./regenerate-patches.sh /path/to/servo-fork
-   git add patches/
-   git commit -m "Update patches"
-   ```
-
-3. **For Rigging transport code**: Work directly in `src/`
-   ```bash
-   # Edit src/unix_connector.rs, etc.
-   cargo test
-   cargo build
-   ```
-
-## Transport-Aware URLs
-
-```
-scheme::transport//path/url_path
-
-Examples:
-http::unix///tmp/app.sock/api/v1     # Unix socket (absolute path)
-http::unix//var/run/app.sock/        # Unix socket (relative path)
-http::pipe//myapp/api                # Windows named pipe
-http::tor//example.onion/            # Tor hidden service
-https::tcp//example.com/             # Standard TCP (explicit)
+let config = BrowserConfig::new("http::unix///tmp/app.sock/")
+    .unix_only();
+BrowserBuilder::new().config(config).run()?;
 ```
 
-## Common Commands
+`unix_only()` stores `allowed_transports`. The Servo backend does not enforce it yet. New work must make Harbor able to deny TCP, UDP, and IP in the engine, including fallbacks.
 
-**Workspace commands** (run from `harbor-workspace/`):
+## Extended URL paths
+
+```
+http::unix///tmp/app.sock/api/v1
+http::unix//var/run/app.sock/
+http::pipe//myapp/api
+http::tor//example.onion/
+https::tcp//example.com/
+```
+
+Ordinary `http://localhost:8000` is TCP. `unix:///tmp/app.sock` is not the extended form.
+
+## Transport policy
+
+- Harbor: deny TCP, UDP, and IP. Allow Unix sockets. Named pipes are allowed when they exist.
+- Compass: each transport can be turned off. Hard off means no fallback onto that transport. UDP-off includes DNS, QUIC, and WebRTC if those paths use UDP.
+- Current headed embed injects `UnixConnector` only (`src/servoshell/desktop/app.rs`). That is not Harbor enforcement and does not give Compass TCP, Tor, or hard-off.
+
+## Corsair
+
+`TorConnector` talks to Corsair over a Unix socket with length-prefixed bincode. Default path: `/tmp/servo-sockets/corsair.sock`. Current Rigging Tor is not SOCKS5.
+
+Corsair stays a separate process only until Arti can be embedded safely in Rigging. Do not write rules that forbid embedding Arti forever.
+
+## Servo pin
+
+Integration branch: `marctjones/servo` `develop` at `4b87d3a` (Servo 0.9.0).
+
+Current Rigging does not build that tree:
+
+- path deps: `libservo`, `net`, `webdriver_server` under `/home/marc/servo`
+- `ServoBuilder::with_connector` (absent on `develop`)
+- `develop` Tor connector is SOCKS5 to localhost TCP
+
+Do not treat `c0583492d60`, fork `main` from Nov 2025, or `transport-layer` as the current integration pin. Do not claim Rigging already builds `develop` `4b87d3a`.
+
+## Development workflow
+
+### Embedding host
+
+1. Change `src/embed/*.rs` or `src/servoshell/` as needed
+2. `cargo test`
+3. `cargo build`
+
+### Transport layer
+
+1. Edit `src/transport_url.rs`, `src/types.rs`, or `src/*_connector.rs`
+2. Keep URL parsing and connector behavior aligned with `DESIGN.md`
+3. If Servo `net` must change, do that on the fork integration branch once Rigging is pinned there; until then record the `develop` mismatch
+4. `cargo test` and `cargo build`
+
+## Common commands
+
+From `rigging/`:
+
 ```bash
-# Build Rigging
-cargo build -p rigging
-
-# Test Rigging
-cargo test -p rigging
-
-# Test entire workspace (Rigging + Harbor)
-cargo test
-
-# Verify Harbor still works after Rigging changes
-cargo test -p harbor
-```
-
-**Rigging-only commands** (run from `rigging/`):
-```bash
-# Build
 cargo build
-
-# Run tests
 cargo test
-
-# Check (faster than build)
 cargo check
-
-# Apply patches to Servo
 ./apply-patches.sh /path/to/servo
-
-# Regenerate patches from fork
 ./regenerate-patches.sh /path/to/servo-fork
 ```
 
-## Adding a New Feature
+Workspace commands (from `harbor-workspace/`):
 
-### To Embedding API
-
-1. Add field to `BrowserConfig` with default value
-2. Add builder method in `config.rs`
-3. Update `backend.rs` to use new field
-4. Add tests
-5. Update documentation
-
-### To Transport Layer
-
-1. Add transport variant in `types.rs` if needed
-2. Create connector in `src/{transport}_connector.rs`
-3. Update `composed.rs` for composition support
-4. Add tests
-5. If patching Servo, regenerate patches
-
-## Integration Points
-
-### With Corsair (Tor)
-
-- `TorConnector` communicates with Corsair daemon
-- Uses binary IPC protocol over Unix socket
-- Protocol: length-prefixed bincode messages
-
-### With Harbor (Local Apps)
-
-**Location**: `../harbor/` (workspace member)
-
-**Integration**:
-- Harbor depends on Rigging for browser embedding
-- Uses `BrowserBuilder` to create windows
-- URL format: `http::unix///tmp/app.sock/`
-- Uses UdsConnector exclusively (blocks TCP)
-
-**Testing Harbor After Rigging Changes**:
 ```bash
-# From workspace root
-cargo test
-
-# Or specifically test Harbor
+cargo build -p rigging
+cargo test -p rigging
 cargo test -p harbor
-
-# Or run Harbor example
-cargo run -p harbor -- examples/hello-flask/app.toml
 ```
 
-**Checking Harbor's Rigging Usage**:
-```bash
-# Search for Rigging usage in Harbor
-grep -r "rigging::" ../harbor/src/
+## Adding a feature
 
-# Common patterns Harbor uses:
-# - rigging::Browser
-# - rigging::UdsConnector
-# - rigging::TransportUrl
-```
+### Embed host
 
-### With Compass (Browser)
+1. Add a field to `BrowserConfig` with a default
+2. Add a builder method in `config.rs`
+3. Enforce the field in the backend (storing it is not enough)
+4. Add tests
+5. Update docs to the exported names
 
-- Compass depends on Rigging for browser embedding
-- Full browser UI with Tor support
-- Uses Corsair for Tor connections
+### Transport
 
-## Important Notes
+1. Add a `Transport` variant in `types.rs` if needed
+2. Add or extend the connector in `src/{transport}_connector.rs`
+3. Update `composed.rs` if routing needs it
+4. Add tests
+5. If patching Servo, keep the pin and patch notes honest
 
-1. **Rigging is a servoshell fork**: Not a wrapper, an actual fork of embedding code
-2. **Stable API Contract**: Never break WebView, WebViewConfig, Connector, or WebViewEvent
-3. **Servo stays upstream**: Only patch the `net` component, nothing else
-4. **Patch Maintenance**: When updating Servo, regenerate patches
-5. **No SOCKS5**: Tor uses binary IPC via Corsair, not SOCKS5
+## Integration points
 
-## Tracking Upstream
+### Harbor
 
-```
-Servo (upstream)
-    ↓ submodule in Rigging, minimal patches to net component
-Rigging (fork of servoshell core + Connector abstraction)
-    ↓ cargo dependency
-Harbor / Compass (applications)
-```
+- Depends on Rigging for embedding and extended URLs
+- Uses `BrowserBuilder` and `http::unix///tmp/app.sock/`
+- Must be able to deny TCP, UDP, and IP
+- Search usage: `grep -r "rigging::" ../harbor/src/`
 
-**When Servo updates:**
-1. Update Rigging's Servo submodule
-2. Rebase minimal net patches
-3. Test Rigging
-4. Harbor/Compass get updates via `cargo update`
+### Compass
 
-**When servoshell updates:**
-1. Cherry-pick relevant embedding improvements into Rigging
-2. Ignore browser chrome changes (we don't have that code)
+- Depends on Rigging for embedding and transports
+- Per-transport hard off
+- Tor today goes through Corsair until Arti can be embedded safely
 
-## Common Mistakes to Avoid
+### Corsair
 
-**READ THIS SECTION CAREFULLY.** These are mistakes AI assistants keep making:
+- Interim daemon
+- Unix socket IPC, not SOCKS5, on the current Rigging connector
 
-### 1. DO NOT Add Browser Chrome to Rigging
+## Common mistakes
 
-**WRONG:**
-- Adding toolbar/URL bar code
-- Implementing tabs
-- Adding bookmarks functionality
+### 1. Do not add browser chrome
 
-**WHY:** Rigging is embedding code only. Compass adds its own chrome on top.
+No toolbar, tabs, bookmarks, or Compass privacy UI in this crate.
 
-### 2. DO NOT Hardcode Networking
+### 2. Do not hardcode networking
 
-**WRONG:**
-```rust
-// Hardcoding TCP
-let stream = TcpStream::connect(url)?;
-```
+Page loads go through the transport URL and the connector/policy for that host. Harbor loads must be deniable for TCP, UDP, and IP.
 
-**RIGHT:**
-```rust
-// Use the Connector trait
-let stream = connector.connect(&transport_url)?;
-```
+### 3. Do not invent a public WebView API
 
-**WHY:** Harbor uses UDS, Compass uses TCP/Tor. The Connector trait abstracts this.
+Use `BrowserBuilder`, `BrowserConfig`, and `BrowserEvent`. Do not export Servo internals as a new product surface.
 
-### 3. DO NOT Expose Servo Types in Public API
+### 4. Do not fork all of Servo
 
-**WRONG:**
-```rust
-pub fn get_servo_webview(&self) -> &servo::WebView { ... }
-```
+Keep Servo as the engine. Patch `net` as needed for transports and policy. Chrome-stripped servoshell code in `src/servoshell/` is internal hosting, not the product claim.
 
-**RIGHT:**
-```rust
-pub fn navigate(&mut self, url: &str) -> Result<(), WebViewError> { ... }
-```
+### 5. Do not skip transport policy
 
-**WHY:** Servo internals change frequently. Our API must be stable.
+A Unix connector default is not a deny of TCP, UDP, and IP. Compass hard-off is not a Direct/Tor toggle.
 
-### 4. DO NOT Fork All of Servo
+### 6. Do not forget the extended URL form
 
-**WRONG:**
-- Copying all of Servo into Rigging
-- Modifying WebRender, Stylo, Layout, etc.
+Use `http::unix///tmp/app.sock/path`, `http::tcp//example.com/path`, `http::tor//example.onion/path`.
 
-**RIGHT:**
-- Keep Servo as upstream submodule
-- Only patch the `net` component
-- Fork servoshell embedding code only
+### 7. Do not break Harbor or Compass
 
-### 5. DO NOT Skip the Connector Trait
+Before a change, check Harbor can still start `BrowserBuilder` on a Unix URL, Compass can still be designed for per-transport hard off, and docs still match `src/lib.rs`.
 
-**WRONG:**
-- Adding a new transport by modifying Servo directly
-- Bypassing the Connector abstraction
+### 8. Do not cite the wrong Servo tree
 
-**RIGHT:**
-- Implement a new Connector (e.g., `QuicConnector`)
-- Register it with WebView
+Current integration pin is `develop` `4b87d3a`. Current Rigging does not build it. Say so.
 
-### 6. DO NOT Forget Transport URL Format
+## Tests
 
-**WRONG:**
-```
-http://localhost:8000
-unix:///tmp/app.sock
-```
-
-**RIGHT:**
-```
-http::unix///tmp/app.sock/path    # Absolute socket path
-http::tcp//example.com/path       # Explicit TCP
-http::tor//example.onion/path     # Tor hidden service
-```
-
-### 7. DO NOT Break Harbor or Compass
-
-Before any change, verify:
-- Harbor can still create a WebView with UdsConnector
-- Compass can still create a WebView with TcpConnector/TorConnector
-- The public API hasn't changed incompatibly
-
-## Development Workflow: TDD and Commits
-
-### Test-Driven Development
-
-**Write tests BEFORE or ALONGSIDE implementation code.**
+Write tests with the code. Example shape using exported names:
 
 ```rust
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn test_uds_connector_blocks_tcp() {
-        let connector = UdsConnector;
-        let tcp_url = TransportUrl::parse("http::tcp//example.com/").unwrap();
-        assert!(!connector.allows_url(&tcp_url));
-    }
+    use rigging::{Transport, TransportUrl};
 
     #[test]
-    fn test_uds_connector_allows_unix() {
-        let connector = UdsConnector;
-        let uds_url = TransportUrl::parse("http::unix///tmp/app.sock/").unwrap();
-        assert!(connector.allows_url(&uds_url));
+    fn unix_url_parses() {
+        let url = TransportUrl::parse("http::unix///tmp/app.sock/").unwrap();
+        assert_eq!(url.transport(), Transport::Unix);
     }
 }
 ```
 
-### Commit Frequently
+Harbor deny and Compass hard-off need engine-level tests once enforcement exists.
 
-**Commit after every successful test run.**
+## Knowledge management
 
-```bash
-cargo test && git add -A && git commit -m "feat: add UdsConnector"
-```
+| Content type | Where it goes |
+|--------------|---------------|
+| Concepts, algorithms, theory | [Wiki](https://github.com/marctjones/rigging/wiki) |
+| Research, ideas, lab notes | [Discussions](https://github.com/marctjones/rigging/discussions) |
+| Bugs, features, tasks | [Issues](https://github.com/marctjones/rigging/issues) |
+| Code documentation, setup | Markdown files |
 
-## Knowledge Management Strategy
+Do not create markdown files for educational content. Do not add TODO comments; open issues. Reference issue numbers in commits when they exist.
 
-This project uses a **four-tier content organization system** (same as llmfp, klareco, pdfe, harbor):
+## Related projects
 
-| Content Type | Where It Goes | Why |
-|--------------|---------------|-----|
-| **Concepts, algorithms, theory** | [Wiki](https://github.com/marctjones/rigging/wiki) | Educational, timeless reference |
-| **Research, ideas, lab notes** | [Discussions](https://github.com/marctjones/rigging/discussions) | Unstructured exploration, feedback |
-| **Bugs, features, tasks** | [Issues](https://github.com/marctjones/rigging/issues) | Actionable items with completion criteria |
-| **Code documentation, setup** | Markdown files | Version-controlled, code-specific |
-
-### Key Rules
-
-1. **DO NOT create markdown files for educational content** - Use the Wiki
-2. **DO NOT add TODO comments in code** - Create GitHub issues instead
-3. **DO reference issue numbers** in commits: `Fixes #17` or `See issue #25`
-4. **DO create issues proactively** when discovering bugs or enhancements
-
-### GitHub CLI Commands
-
-```bash
-# Issues
-gh issue list                              # List open issues
-gh issue create --title "X" --label "bug"  # Create issue
-gh issue close 123 --comment "Fixed"       # Close with comment
-
-# Wiki (separate git repo)
-git clone https://github.com/marctjones/rigging.wiki.git
-# Edit .md files, then: git add . && git commit -m "msg" && git push
-```
-
-## Related Projects
-
-- [Servo](https://github.com/servo/servo) - Upstream browser engine
-- [servoshell](https://github.com/servo/servo/tree/main/ports/servoshell) - Reference shell (we forked from this)
-- [Harbor](https://github.com/marctjones/harbor) - Local app framework (Electron alternative)
-- [Compass](https://github.com/marctjones/compass) - Privacy browser
-- [Corsair](https://github.com/marctjones/corsair) - Tor daemon
+- [Servo](https://github.com/servo/servo)
+- [marctjones/servo](https://github.com/marctjones/servo) (`develop` is the integration branch)
+- [Harbor](https://github.com/marctjones/harbor)
+- [Compass](https://github.com/marctjones/compass)
+- [Corsair](https://github.com/marctjones/corsair)

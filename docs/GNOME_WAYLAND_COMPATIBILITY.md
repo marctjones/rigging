@@ -1,5 +1,7 @@
 # GNOME Wayland Compatibility
 
+This note covers window mapping for the Rigging embed host. Rigging's product is embedded extended transports and the extended URL path specification; this file is only the X11 backend workaround.
+
 ## Problem
 
 When running Rigging on **GNOME with Wayland compositor** (Mutter), windows created with winit 0.30 fail to appear, even though:

@@ -1,5 +1,11 @@
 # Building Rigging with Servo
 
+**Last updated:** 25 Dec 2026 (America/New_York)
+
+The Servo fork integration branch is `develop` at `4b87d3a`. **Current Rigging does not yet build that tree.** The `servo` feature still path-depends on `libservo` under `/home/marc/servo`. The commands below describe that local path build.
+
+Rigging's product is embedded extended transports and the extended URL path specification. A successful compile is the embed host for those transports, using `BrowserBuilder`.
+
 ## Quick Start
 
 ```bash
@@ -87,5 +93,4 @@ sudo apt install libssl-dev libfreetype6-dev libfontconfig1-dev
 
 ---
 
-**Current Status**: First Servo build in progress
-**Next Step**: Wait for build, then fix compilation errors
+**Current status:** later commits compile Rigging with `--features servo` against `/home/marc/servo`. Painted page content is still unconfirmed. Building `develop` `4b87d3a` remains open. See [SERVO_DEPENDENCY_NOTES.md](./SERVO_DEPENDENCY_NOTES.md) and [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md).

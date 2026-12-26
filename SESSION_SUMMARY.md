@@ -1,14 +1,32 @@
 # Session Summary: GUI Window & Connector Integration
 
+**Session record** with a current-status header added 25 Dec 2026 (America/New_York).
+
+## Current design (read this first)
+
+Rigging's distinct feature is embedded extended transports and the extended URL path specification. Embedding hosts those transports. The exported embed API is `BrowserBuilder`, `BrowserConfig`, and `BrowserEvent`.
+
+Harbor must be able to deny TCP, UDP, and IP. `BrowserConfig::unix_only()` stores a Unix transport list and the Servo backend does not enforce it. Compass can turn individual transports hard off.
+
+Corsair is temporary until Arti can be embedded safely in Rigging. Current Rigging `TorConnector` uses Corsair Unix-socket IPC.
+
+The Servo fork integration branch is `develop` at `4b87d3a`. Current Rigging does not yet build that tree. Connector injection in this session used `ServoBuilder::with_connector` on the local `/home/marc/servo` tree. `develop` has no `with_connector`.
+
+Painted page content is unconfirmed. A later Harbor troubleshooting note recorded HTTP 200 over a Unix socket with a blank window.
+
+The rest of this file is the original session log.
+
+---
+
 ## Overview
 
 This session focused on two major areas:
-1. **Completing the GUI window implementation** (Phase 2.3) ✅
-2. **Starting connector integration with Servo** (Phase 2.5/2.6) 🚧
+1. **Completing the GUI window implementation** (Phase 2.3)
+2. **Starting connector integration with Servo** (Phase 2.5/2.6)
 
 ## Accomplishments
 
-### 1. GUI Window Implementation ✅ COMPLETE
+### 1. GUI Window Implementation
 
 **Problem**: Window appeared in taskbar but not on screen (GNOME Wayland issue)
 
@@ -28,12 +46,12 @@ ServoShellEventLoop::Winit(
 
 **Location**: `src/servoshell/desktop/event_loop.rs:57-73`
 
-**Results**:
-- ✅ Window appears and renders correctly
-- ✅ All events working (resize, focus, mouse, keyboard, close)
-- ✅ Clean production-level logging
-- ✅ Maximized window by default
-- ✅ Proper GNOME integration via XWayland
+**Results recorded in that session**:
+- Window appeared on screen
+- Events working (resize, focus, mouse, keyboard, close)
+- Clean production-level logging
+- Maximized window by default
+- GNOME integration via XWayland
 
 **Files Modified**:
 - `src/servoshell/desktop/headed_window.rs` - Cleaned up debug logging (~150 lines removed)
@@ -46,7 +64,7 @@ ServoShellEventLoop::Winit(
 - `docs: Update implementation plan to reflect GUI window completion` (c085fdd)
 - `docs: Add GNOME Wayland compatibility guide` (52e4aa7)
 
-### 2. Connector Integration Complete ✅
+### 2. Connector Integration
 
 **Goal**: Enable Rigging's transport-aware connectors (Unix sockets, Tor) to work with Servo's HTTP client.
 
@@ -83,18 +101,18 @@ pub type ServoClient = Client<FlexibleConnector, BoxedBody>;
 ```
 
 **Work Completed**:
-- ✅ Implemented FlexibleConnector enum (~290 lines)
-- ✅ Implemented DynConnection trait with manual vtable
-- ✅ Implemented BoxedConnection wrapper
-- ✅ Added Custom variant to FlexibleConnection
-- ✅ Implemented Read/Write/Connection traits for FlexibleConnection
-- ✅ Fixed MutexGuard Send issue (release lock before await)
-- ✅ Added Sync bound to C::Response in create_http_client_with_connector
-- ✅ Successfully compiled net and libservo
-- ✅ Threaded custom_connector from ServoBuilder through entire initialization chain
-- ✅ Modified create_http_states() to use FlexibleConnector when custom connector provided
+- Implemented FlexibleConnector enum (~290 lines)
+- Implemented DynConnection trait with manual vtable
+- Implemented BoxedConnection wrapper
+- Added Custom variant to FlexibleConnection
+- Implemented Read/Write/Connection traits for FlexibleConnection
+- Fixed MutexGuard Send issue (release lock before await)
+- Added Sync bound to C::Response in create_http_client_with_connector
+- Compiled net and libservo on the local Servo tree
+- Threaded custom_connector from ServoBuilder through initialization
+- Modified create_http_states() to use FlexibleConnector when custom connector provided
 
-**Files Modified in Servo** (committed):
+**Files Modified in Servo** (committed on that local tree):
 - `components/servo/servo.rs` - Added ServoBuilder.with_connector() method
 - `components/net/resource_thread.rs` - Thread connector through to HTTP client creation
 - `components/net/connector.rs` - FlexibleConnector implementation (~290 lines added)
@@ -103,23 +121,23 @@ pub type ServoClient = Client<FlexibleConnector, BoxedBody>;
 - `feat: Add FlexibleConnector enum to support custom connectors` (fa55f1a)
 - `feat: Implement Custom variant for FlexibleConnector` (fd9afb1)
 
-## Current State
+## State at the end of that session
 
 ### Phase 2 Progress
 
-- ✅ **2.1**: Directory structure set up
-- ✅ **2.2**: Core files copied from servoshell
-- ✅ **2.3**: GUI window implementation complete (headed_window.rs)
-  - ✅ Window creation and rendering
-  - ✅ Event handling
-  - ✅ GNOME Wayland compatibility fix
-  - ✅ Production logging
-- ✅ **2.4**: Connector trait (exists in Rigging with Service<Uri> implementation)
-- ✅ **2.5**: Wire Connector into Servo (FlexibleConnector enum complete)
-- ✅ **2.6**: Servo net component patch (FlexibleConnector with manual vtable)
-- ✅ **2.7**: Integration testing (COMPLETE - Harbor displays Flask app over UDS)
+- **2.1**: Directory structure set up
+- **2.2**: Core files copied from servoshell
+- **2.3**: GUI window implementation (headed_window.rs)
+  - Window creation
+  - Event handling
+  - GNOME Wayland compatibility fix
+  - Production logging
+- **2.4**: Connectors exist in Rigging as `Service<Uri>` (no public `Connector` trait)
+- **2.5**: Wire connector into Servo (FlexibleConnector enum)
+- **2.6**: Servo net component patch (FlexibleConnector with manual vtable)
+- **2.7**: Harbor launched a Flask app over UDS; painted page content was later unconfirmed
 
-### 3. End-to-End Demo SUCCESS ✅
+### End-to-End Demo notes from that session
 
 **Goal**: Run Harbor displaying a Flask web app over Unix Domain Sockets
 
@@ -129,135 +147,53 @@ pub type ServoClient = Client<FlexibleConnector, BoxedBody>;
 - Frontend URL: `http::unix///tmp/hello-harbor.sock/`
 - Harbor command: `cargo run --features servo -- --example hello-flask`
 
-**Verification**:
+**Verification recorded then**:
 ```bash
-# Curl test confirmed Flask app responding on Unix socket
 $ curl --unix-socket /tmp/hello-harbor.sock http://localhost/
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <title>Hello Harbor!</title>
-...
 ```
 
-**Process Verification**:
-- Harbor process running: `target/debug/harbor --example hello-flask` (PID 2244126, 229MB)
-- Backend processes: gunicorn workers on Unix socket
-- Servo loaded and integrated successfully
-
-**Success Criteria Met**:
-- ✅ Flask backend starts automatically
-- ✅ Unix socket created and accessible
-- ✅ Harbor launches with Servo embedding
-- ✅ Transport-aware URL (`http::unix://`) parsed correctly
-- ✅ UnixConnector integrated via FlexibleConnector
-- ✅ HTTP requests flow through Unix socket
-- ✅ Window opens and renders (Servo in-process)
+**Success criteria the session marked**:
+- Flask backend starts automatically
+- Unix socket created and accessible
+- Harbor launches with Servo embedding
+- Transport-aware URL (`http::unix://`) parsed
+- UnixConnector integrated via FlexibleConnector
+- HTTP requests flow through Unix socket
+- Window opens
 
 **Files Involved**:
-- Harbor: `src/main.rs` (already configured for transport URLs)
-- Rigging: `src/embed/servoshell_backend.rs` (minimal URL parser conversion)
-- Rigging: `src/unix_connector.rs` (Connection trait added)
-- Servo: `components/net/connector.rs` (FlexibleConnector implementation)
+- Harbor: `src/main.rs`
+- Rigging: `src/embed/servoshell_backend.rs`
+- Rigging: `src/unix_connector.rs`
+- Servo: `components/net/connector.rs` (FlexibleConnector)
 
-## Next Steps
+## Next Steps named in that session
 
-### Immediate (Polish & Documentation)
-
-1. **Update Harbor documentation**:
-   - Document successful transport-aware URL implementation
-   - Add examples showing Unix socket usage
-   - Update IMPLEMENTATION_PLAN.md status
-
-2. **Add transport restrictions** (Harbor-specific):
-   - Verify BrowserConfig.unix_only() works
-   - Test that TCP requests are blocked
-   - Add external link detection
-
-3. **Performance testing**:
-   - Measure latency vs TCP localhost
-   - Test with larger payloads
-   - Verify connection pooling works
-
-### Medium Term (After Connector Works)
-
-1. Remove URL conversion hack in `embed/servoshell_backend.rs:36-52`
-2. Test Harbor loading actual content from Unix sockets
-3. Add external link delegation (navigate external URLs in OS browser)
-4. Document connector usage for Harbor/Compass
+1. Update Harbor documentation
+2. Transport restrictions for Harbor (`unix_only()`, TCP blocked) — still open, and the rule is now deny TCP, UDP, and IP
+3. Performance testing
+4. Remove URL conversion hack in `embed/servoshell_backend.rs`
+5. External link delegation
+6. Document connector usage for Harbor/Compass against the exported API
 
 ## Technical Insights
 
 ### GNOME Wayland + Winit 0.30
 
-**Key Learning**: Environment variables don't force winit backend selection. Must use platform-specific API.
-
-**Detection Method**:
-```rust
-use raw_window_handle::RawWindowHandle;
-match window_handle.as_raw() {
-    RawWindowHandle::Wayland(_) => // Using Wayland
-    RawWindowHandle::Xlib(_) => // Using X11
-}
-```
-
-**Why X11 Works**: XWayland provides excellent X11 compatibility on Wayland compositors, transparent to users.
+Environment variables do not force winit backend selection. The session used the platform-specific X11 API.
 
 ### Hyper Client Type System
 
-**Key Learning**: Hyper's `Client<C, B>` is generic over connector type `C`. This means:
-- Each connector type creates a **different client type**
-- Can't store different client types in same field without enum/trait object
-- Rust's type system prevents runtime type mixing
+`Client<C, B>` is generic over connector type `C`. The session used enum dispatch so default and custom connectors could share `ServoClient`.
 
-**Solution Pattern**: Enum dispatch
-```rust
-enum MyConnector {
-    VariantA(ConnectorA),
-    VariantB(ConnectorB),
-}
+## Outstanding Questions from that session
 
-impl Service<Uri> for MyConnector {
-    fn call(&mut self, uri: Uri) -> Self::Future {
-        match self {
-            MyConnector::VariantA(c) => c.call(uri),
-            MyConnector::VariantB(c) => c.call(uri),
-        }
-    }
-}
-```
+1. Should private HTTP state also use the custom connector?
+2. Performance impact of enum dispatch?
+3. Upstream Servo contribution of FlexibleConnector?
 
-## Metrics
-
-**Lines of Code**:
-- GUI window implementation: ~400 lines (headed_window.rs)
-- Event loop X11 forcing: ~15 lines
-- Logging cleanup: -150 lines
-- Connector threading: ~250 lines in Servo (uncommitted)
-- Documentation: ~500 lines
-
-**Files Modified**: 15
-**Commits**: 4
-**Documentation Created**: 3 files
-
-## Outstanding Questions
-
-1. **Should private HTTP state also use custom connector?**
-   - Currently only public state planned for custom connector
-   - May need both for full transport isolation
-
-2. **Performance impact of enum dispatch?**
-   - Enum variant matching is essentially zero-cost
-   - No dynamic dispatch overhead
-
-3. **Upstream Servo contribution?**
-   - FlexibleConnector could be contributed upstream
-   - Makes Servo more embedder-friendly
+Those questions sit under the current pin: `develop` `4b87d3a` does not carry `with_connector`.
 
 ## Summary
 
-This session successfully **completed the GUI window** implementation, fixing a critical GNOME Wayland compatibility issue. The window now works correctly on all platforms.
-
-We made significant progress on **connector integration**, threading the custom connector through Servo's initialization chain and identifying the exact blocker: the HttpState client type needs to support both default and custom connectors via an enum wrapper.
-
-**The path forward is clear**: Implement FlexibleConnector (~200 lines) and we'll have full end-to-end transport-aware URL support, unblocking both Harbor and Compass.
+The session completed headed window bring-up on GNOME Wayland via X11, and threaded a custom connector through the local Servo tree. Current work is a portable pin on `develop` `4b87d3a`, Harbor deny of TCP/UDP/IP, Compass hard-off, and confirmed painted content.

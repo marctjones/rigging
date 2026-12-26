@@ -1,148 +1,96 @@
 # Servo Dependency Integration Notes
 
-## Current Approach (2026-01-27)
+**Last updated:** 25 Dec 2026 (America/New_York)
 
-Using **path dependencies** to local Servo checkout at `/home/marc/servo`.
+## Current pin
 
-### Dependencies Added to Cargo.toml
+The Servo fork integration branch is **`marctjones/servo` `develop` at `4b87d3a`** (Servo 0.9.0).
+
+**Current Rigging does not yet build that tree.**
+
+`Cargo.toml` still uses path dependencies on a local checkout:
 
 ```toml
-# Core Servo components
 libservo = { path = "/home/marc/servo/components/servo", optional = true }
 net = { path = "/home/marc/servo/components/net", optional = true }
 webdriver_server = { path = "/home/marc/servo/components/webdriver_server", optional = true }
-
-# Window/Graphics (when servo feature enabled)
-winit = { version = "0.30", optional = true }
-surfman = { version = "0.9", optional = true }
-euclid = { version = "0.22", optional = true }
-keyboard-types = { version = "0.7", optional = true }
-raw-window-handle = { version = "0.6", optional = true }
-
-# Supporting libraries
-crossbeam-channel, dpi, ipc-channel, rustls, headers, gilrs, glow, mime_guess
 ```
 
-### servo Feature Flag
+On `develop` `4b87d3a` the embed crate is named `servo`, `ServoBuilder` has no `with_connector`, and Tor on that tree is SOCKS5 over localhost TCP. Rigging headed embed still calls `with_connector` and still expects `libservo`.
+
+Do not treat the old `transport-layer` branch, fork `main` from Nov 2025, `c0583492d60`, or `/home/marc/servo` as the current integration pin.
+
+## Why this matters for the product
+
+Rigging's distinct feature is embedded extended transports and the extended URL path specification. Embedding hosts those transports.
+
+- Harbor must be able to deny TCP, UDP, and IP. A SOCKS proxy on `127.0.0.1` is TCP and IP.
+- Compass can turn individual transports hard off.
+- Corsair is temporary until Arti can be embedded safely in Rigging.
+
+A portable Servo pin has to carry one transport stack that can enforce those rules.
+
+## Path dependencies today
+
+### Pros
+- Local iteration against `/home/marc/servo`
+- Matches the tree Rigging last compiled
+
+### Cons
+- Not portable
+- Other machines and CI cannot build without that path
+- Disagrees with `develop` `4b87d3a`
+
+## Portable target
+
+Point the `servo` feature at `marctjones/servo` `develop` once Rigging compiles that tree:
 
 ```toml
-servo = [
-    "dep:libservo",
-    "dep:net",
-    "dep:webdriver_server",
-    # ... plus all windowing/graphics dependencies
-]
+servo = { git = "https://github.com/marctjones/servo.git", rev = "4b87d3a", optional = true }
+net = { git = "https://github.com/marctjones/servo.git", rev = "4b87d3a", optional = true }
 ```
 
-## Pros & Cons of Path Dependencies
+Use a later `develop` SHA if the branch moves. Fork `main` stays the release branch until a release is requested.
 
-### ✅ Pros
-- Works immediately with local development
-- Can iterate quickly on Servo patches
-- Uses existing `/home/marc/servo` checkout
+The crate name on `develop` is `servo`, not `libservo`. The `servo` feature list in `Cargo.toml` still says `dep:libservo`.
 
-### ❌ Cons
-- **Not portable** - Requires Servo at exact path on every machine
-- **Not usable by others** - Contributors can't build without Servo checkout
-- **CI/CD broken** - GitHub Actions won't work
+## Build notes (local path tree)
 
-## Future: Making This Portable
+These notes describe a build against `/home/marc/servo`, which is what `Cargo.toml` still requires.
 
-### Option A: Git Dependency (Preferred)
+### First build
+- **Time:** 20-40 minutes (depends on CPU cores)
+- **Disk:** ~15 GB for `target/`
+- **RAM:** 8+ GB recommended
 
-Point to marctjones/servo fork (with patches applied):
+### Incremental builds
+- **Rigging changes:** 1-5 minutes
+- **Servo changes:** 5-15 minutes
 
-```toml
-libservo = { git = "https://github.com/marctjones/servo.git", branch = "transport-layer", optional = true }
-```
-
-**Pros**: Portable, anyone can build
-**Cons**: Requires maintaining transport-layer branch, coordinating Servo updates
-
-### Option B: Hybrid (Development + CI)
-
-Use path for local dev, git for CI:
-
-```toml
-# In Cargo.toml:
-libservo = { path = "/home/marc/servo/components/servo", optional = true }
-
-# Override in .cargo/config.toml for CI:
-[patch."path:/home/marc/servo/components/servo"]
-libservo = { git = "https://github.com/marctjones/servo.git", branch = "transport-layer" }
-```
-
-### Option C: Published Crates (Long-term)
-
-If Servo components were published to crates.io:
-
-```toml
-libservo = { version = "0.0.2", optional = true }
-```
-
-**Pros**: Standard approach, easy for everyone
-**Cons**: Servo doesn't publish components individually (yet)
-
-## Build Time Expectations
-
-### First Build
-- **Time**: 20-40 minutes (depends on CPU cores)
-- **Disk**: ~15 GB for target/ directory
-- **RAM**: 8+ GB recommended (parallel compilation)
-
-### Incremental Builds
-- **Rigging changes**: 1-5 minutes
-- **Servo changes**: 5-15 minutes (depends on what changed)
-
-## Common Build Issues
-
-### Issue: Out of Memory
+### Out of memory
 ```bash
-# Limit parallel jobs
 cargo build -j 4 --features servo
 ```
 
-### Issue: Missing System Dependencies
-Servo requires:
-- Python 3.9+ (for build scripts)
+### System dependencies
+- Python 3.9+
 - OpenSSL
 - FreeType
 - Fontconfig
 - X11 development headers (Linux)
 
-### Issue: Servo Version Mismatch
-If Servo updates break patches:
-1. Check `/home/marc/Projects/rigging/patches/`
-2. Re-apply patches to newer Servo
-3. Regenerate patches: `./regenerate-patches.sh /home/marc/servo`
-
-## Testing Servo Integration
-
-Once build succeeds, test with:
+## Testing
 
 ```bash
-# Unit tests
 cargo test -p rigging --features servo
-
-# Example (when ready)
-cargo run -p rigging --features servo --example servo_embedding
 ```
 
-## Documentation TODO
+A successful compile against `/home/marc/servo` does not mean Rigging builds `develop` `4b87d3a`.
 
-- [ ] Add Servo setup instructions to README.md
-- [ ] Document how to use git dependency for CI
-- [ ] Create contributing guide for Servo integration
-- [ ] Document Servo version compatibility matrix
+## Related files
 
-## Related Files
-
-- `/home/marc/Projects/rigging/Cargo.toml` - Dependency declarations
-- `/home/marc/Projects/rigging/PHASE2_PROGRESS.md` - Overall Phase 2 progress
-- `/home/marc/servo/` - Local Servo checkout (upstream)
-- `/home/marc/Projects/rigging/patches/` - Transport layer patches for Servo
-
----
-
-**Status**: First Servo build in progress (2026-01-27)
-**Expected**: Build will take 20-40 minutes, then we'll see compilation errors to fix
+- `Cargo.toml` - dependency declarations
+- `DESIGN.md` - transport product and Servo pin
+- `IMPLEMENTATION_PLAN.md` - remaining pin and policy work
+- `PATCHES_STATUS.md` - historical patch set versus current `develop`
+- `patches/` - patches recorded for the January 2026 tree
