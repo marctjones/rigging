@@ -24,6 +24,11 @@ impl TcpConnection {
     pub fn new(stream: TcpStream) -> Self {
         Self { stream }
     }
+
+    /// Take the underlying TCP stream.
+    pub fn into_inner(self) -> TcpStream {
+        self.stream
+    }
 }
 
 impl AsyncRead for TcpConnection {
@@ -106,8 +111,7 @@ impl TcpConnector {
 
     /// Connect to a host:port
     pub async fn connect(&self, host: &str, port: u16) -> Result<TcpConnection, TransportError> {
-        let addr = format!("{}:{}", host, port);
-        let stream = TcpStream::connect(&addr)
+        let stream = TcpStream::connect((host, port))
             .await
             .map_err(TransportError::Io)?;
 
@@ -126,20 +130,17 @@ impl Service<Uri> for TcpConnector {
 
     fn call(&mut self, uri: Uri) -> Self::Future {
         Box::pin(async move {
-            let host = uri.host().ok_or_else(|| {
-                TransportError::InvalidUrl("No host in URI".to_string())
-            })?;
+            let host = uri
+                .host()
+                .ok_or_else(|| TransportError::InvalidUrl("No host in URI".to_string()))?;
 
-            let port = uri.port_u16().unwrap_or_else(|| {
-                match uri.scheme_str() {
-                    Some("https") => 443,
-                    Some("http") => 80,
-                    _ => 80,
-                }
+            let port = uri.port_u16().unwrap_or_else(|| match uri.scheme_str() {
+                Some("https") => 443,
+                Some("http") => 80,
+                _ => 80,
             });
 
-            let addr = format!("{}:{}", host, port);
-            let stream = TcpStream::connect(&addr)
+            let stream = TcpStream::connect((host, port))
                 .await
                 .map_err(TransportError::Io)?;
 

@@ -14,12 +14,8 @@ use crate::servoshell::desktop::app::App;
 use crate::servoshell::desktop::event_loop::ServoShellEventLoop;
 use crate::servoshell::stubs::ServoShellPreferences;
 use euclid::Size2D;
-use log::{debug, info, warn};
+use log::info;
 
-#[cfg(feature = "tor")]
-fn warn_tor_dialer(error: &crate::types::TransportError) {
-    warn!("Could not install the in-process Tor dialer: {error}");
-}
 use crate::TransportUrl;
 use servo::{Opts, Preferences};
 
@@ -58,10 +54,13 @@ pub fn run_browser(
         .install_default()
         .ok(); // Ignore error if already installed
 
-    #[cfg(feature = "tor")]
-    if let Err(error) = crate::tor_connector::install_servo_dialer() {
-        warn_tor_dialer(&error);
-    }
+    crate::servo_dialers::install_servo_transports(config.allowed_transports.as_deref()).map_err(
+        |error| {
+            EmbedError::InitFailed(format!(
+                "Could not install Rigging transport dialers: {error}"
+            ))
+        },
+    )?;
 
     // Create Servo opts
     let opts = Opts::default();

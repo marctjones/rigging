@@ -67,7 +67,7 @@ Not done, or only partly true:
 - `BrowserConfig::unix_only()` stores `allowed_transports`, but the Servo backend never reads that field or `connector_config`
 - Harbor deny of TCP, UDP, and IP is not enforced. A Unix connector default is not that deny
 - Compass per-transport hard off is not implemented in the embed path
-- Servo pin is `marctjones/servo` `develop` at `746cc4e`. `cargo check --features servo,tor` succeeds
+- Servo pin is `marctjones/servo` `develop` at `3e4397f`. `cargo check --features servo,tor` succeeds
 - Rigging `TorConnector` bootstraps Arti in-process and installs that client as Servo's Tor dialer
 - Harbor deny of TCP, UDP, and IP is still not enforced in the embed path
 - Harbor troubleshooting as of 2026-05-13: HTTP over Unix sockets succeeds (200 OK), window still blank. The May 13 rendering commit has no follow-up in this repo confirming a painted page

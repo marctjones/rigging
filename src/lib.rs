@@ -87,6 +87,9 @@ pub mod tcp_connector;
 #[cfg(feature = "tor")]
 pub mod tor_connector;
 
+#[cfg(feature = "servo")]
+mod servo_dialers;
+
 pub mod composed;
 
 // Embedding API module

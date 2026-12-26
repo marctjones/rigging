@@ -50,8 +50,7 @@ fn request_transport(transport: Transport) -> Option<RequestTransport> {
         Transport::Tcp => Some(RequestTransport::Tcp),
         Transport::Unix => Some(RequestTransport::Unix),
         Transport::Tor => Some(RequestTransport::Tor),
-        Transport::Quic => Some(RequestTransport::Quic),
-        Transport::NamedPipe | Transport::Ssh => None,
+        Transport::NamedPipe | Transport::Ssh | Transport::Quic => None,
     }
 }
 
@@ -71,6 +70,13 @@ mod tests {
     #[test]
     fn ssh_url_is_rejected() {
         let (url, transport, _) = get_default_url(Some("http::ssh//example.com/path"));
+        assert_eq!(url.as_str(), "about:blank");
+        assert_eq!(transport, RequestTransport::Tcp);
+    }
+
+    #[test]
+    fn quic_url_is_rejected() {
+        let (url, transport, _) = get_default_url(Some("http::quic//example.com/"));
         assert_eq!(url.as_str(), "about:blank");
         assert_eq!(transport, RequestTransport::Tcp);
     }

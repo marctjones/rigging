@@ -26,6 +26,11 @@ impl UnixConnection {
     pub fn new(stream: UnixStream) -> Self {
         Self { stream }
     }
+
+    /// Take the underlying Unix stream.
+    pub fn into_inner(self) -> UnixStream {
+        self.stream
+    }
 }
 
 impl AsyncRead for UnixConnection {
@@ -195,23 +200,27 @@ impl Service<Uri> for UnixConnector {
                 eprintln!("[UnixConnector] Parsed socket path: {}", path);
                 PathBuf::from(path)
             } else {
-                eprintln!("[UnixConnector] No socket path in transport URL, using default: {:?}", self.socket_path);
+                eprintln!(
+                    "[UnixConnector] No socket path in transport URL, using default: {:?}",
+                    self.socket_path
+                );
                 self.socket_path.clone()
             }
         } else {
             // Fallback to configured socket path
-            eprintln!("[UnixConnector] Failed to parse transport URL, using default: {:?}", self.socket_path);
+            eprintln!(
+                "[UnixConnector] Failed to parse transport URL, using default: {:?}",
+                self.socket_path
+            );
             self.socket_path.clone()
         };
 
         Box::pin(async move {
             eprintln!("[UnixConnector] Connecting to socket: {:?}", socket_path);
-            let stream = UnixStream::connect(&socket_path)
-                .await
-                .map_err(|e| {
-                    eprintln!("[UnixConnector] Connection failed: {}", e);
-                    TransportError::Io(e)
-                })?;
+            let stream = UnixStream::connect(&socket_path).await.map_err(|e| {
+                eprintln!("[UnixConnector] Connection failed: {}", e);
+                TransportError::Io(e)
+            })?;
 
             eprintln!("[UnixConnector] Successfully connected!");
             Ok(UnixConnection::new(stream))
@@ -244,7 +253,8 @@ impl SocketMapping {
 
     /// Add a hostname to socket path mapping
     pub fn add_mapping<S: Into<String>, P: AsRef<Path>>(&mut self, host: S, path: P) {
-        self.mappings.insert(host.into(), path.as_ref().to_path_buf());
+        self.mappings
+            .insert(host.into(), path.as_ref().to_path_buf());
     }
 
     /// Get socket path for a hostname
@@ -255,7 +265,9 @@ impl SocketMapping {
         }
 
         // Fall back to default directory + hostname.sock
-        self.socket_dir.as_ref().map(|dir| dir.join(format!("{}.sock", host)))
+        self.socket_dir
+            .as_ref()
+            .map(|dir| dir.join(format!("{}.sock", host)))
     }
 
     /// Parse mappings from environment variable format
@@ -278,8 +290,7 @@ mod tests {
 
     #[test]
     fn test_socket_mapping() {
-        let mut mapping = SocketMapping::new()
-            .with_socket_dir("/tmp/sockets");
+        let mut mapping = SocketMapping::new().with_socket_dir("/tmp/sockets");
 
         mapping.add_mapping("myapp", "/custom/path.sock");
 
