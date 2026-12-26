@@ -122,7 +122,7 @@ Corsair was the interim daemon. The `tor` feature no longer talks to it.
 
 ## Servo pin
 
-The Servo fork integration branch is `develop` at `3e4397f` (Servo 0.9.0, plus the Webrender patch and Tor dialer).
+The Servo fork integration branch is `develop` at `4572e4c` (Servo 0.9.0, plus the Webrender patch and Tor dialer).
 
 `cargo check --features servo,tor` builds that tree. The embed crate is `servo`. Loads use `RequestTransport`. Painted page content is still unconfirmed.
 

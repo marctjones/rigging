@@ -68,7 +68,9 @@ struct ServoUrlParser;
 
 impl ExtendedUrlParser for ServoUrlParser {
     fn parse(&self, input: &str) -> Option<ExtendedUrl> {
-        crate::ParsedUrl::parse(input).ok().map(extended_from_parsed)
+        crate::ParsedUrl::parse(input)
+            .ok()
+            .map(extended_from_parsed)
     }
 
     fn join(&self, base: &str, input: &str) -> Option<ExtendedUrl> {
@@ -99,5 +101,6 @@ pub fn install_servo_network(policy: Policy) -> Result<(), TransportError> {
     }))
     .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
     servo::net_traits::transport_policy::set_udp_allowed(udp);
-    Ok(())
+    // Page loads use the network hook. Any Servo path that still dials is refused.
+    crate::servo_dialers::refuse_servo_dials()
 }

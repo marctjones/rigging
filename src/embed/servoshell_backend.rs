@@ -54,11 +54,7 @@ pub fn run_browser(
         .install_default()
         .ok(); // Ignore error if already installed
 
-    let policy = if config.allowed_transports.as_deref() == Some(&[crate::Transport::Unix][..]) {
-        crate::Policy::harbor()
-    } else {
-        crate::Policy::compass()
-    };
+    let policy = crate::Policy::from_allowed_transports(config.allowed_transports.as_deref());
     crate::install_servo_network(policy).map_err(|error| {
         EmbedError::InitFailed(format!("Could not install Rigging network: {error}"))
     })?;

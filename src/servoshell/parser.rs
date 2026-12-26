@@ -9,7 +9,6 @@
 
 use servo::{RequestTransport, ServoUrl};
 
-
 fn blank_page() -> (ServoUrl, RequestTransport, Option<String>) {
     (
         ServoUrl::parse("about:blank").unwrap(),
@@ -48,6 +47,8 @@ mod tests {
         assert_eq!(url.host_str(), None);
         assert_eq!(url.path(), "/tmp/app.sock/api");
         assert_eq!(socket, None);
+        let reloaded = servo::ServoUrl::from_url(url.as_url().clone());
+        assert_eq!(reloaded.as_str(), "http::unix///tmp/app.sock/api");
     }
 
     #[test]

@@ -8,6 +8,12 @@
 
 use crate::types::{Transport, TransportError};
 
+/// Refuse every remaining Servo dial. Rigging's network hook owns page loads.
+#[cfg(feature = "servo")]
+pub fn refuse_servo_dials() -> Result<(), TransportError> {
+    install_servo_transports(Some(&[]))
+}
+
 /// Require Rigging dialers and register the connectors this build can provide.
 ///
 /// `allowed` is `None` when every compiled transport may dial. A transport that
@@ -16,17 +22,21 @@ use crate::types::{Transport, TransportError};
 pub fn install_servo_transports(allowed: Option<&[Transport]>) -> Result<(), TransportError> {
     servo::net::transport_dialer::require_embedder_dials();
 
-    let tcp_allowed = transport_allowed(allowed, Transport::Tcp) && cfg!(feature = "tcp");
-    servo::net::transport_dialer::install_tcp_dialer(std::sync::Arc::new(ServoTcpDialer {
-        allowed: tcp_allowed,
-    }))
-    .map_err(|_| TransportError::ConnectionFailed("TCP dialer already installed".into()))?;
+    if servo::net::transport_dialer::tcp_dialer().is_none() {
+        let tcp_allowed = transport_allowed(allowed, Transport::Tcp) && cfg!(feature = "tcp");
+        servo::net::transport_dialer::install_tcp_dialer(std::sync::Arc::new(ServoTcpDialer {
+            allowed: tcp_allowed,
+        }))
+        .map_err(|_| TransportError::ConnectionFailed("TCP dialer already installed".into()))?;
+    }
 
-    let unix_allowed = transport_allowed(allowed, Transport::Unix) && cfg!(feature = "unix");
-    servo::net::transport_dialer::install_unix_dialer(std::sync::Arc::new(ServoUnixDialer {
-        allowed: unix_allowed,
-    }))
-    .map_err(|_| TransportError::ConnectionFailed("Unix dialer already installed".into()))?;
+    if servo::net::transport_dialer::unix_dialer().is_none() {
+        let unix_allowed = transport_allowed(allowed, Transport::Unix) && cfg!(feature = "unix");
+        servo::net::transport_dialer::install_unix_dialer(std::sync::Arc::new(ServoUnixDialer {
+            allowed: unix_allowed,
+        }))
+        .map_err(|_| TransportError::ConnectionFailed("Unix dialer already installed".into()))?;
+    }
 
     #[cfg(feature = "tor")]
     if transport_allowed(allowed, Transport::Tor) {

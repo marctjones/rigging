@@ -23,13 +23,14 @@ pub struct Policy {
 }
 
 impl Policy {
-    /// Compass defaults: TCP, UDP, and WebRTC off. Tor, file, Unix, and pipe on.
+    /// Compass defaults: TCP, UDP, and WebRTC off. Tor, file, and Unix on.
+    /// Pipe stays off until the pipe egress can open a connection.
     pub fn compass() -> Self {
         Self {
             file: true,
             tor: true,
             unix: true,
-            pipe: true,
+            pipe: false,
             tcp: false,
             udp: false,
             webrtc: false,
@@ -38,17 +39,43 @@ impl Policy {
         }
     }
 
-    /// Harbor defaults: local Unix and pipe only.
+    /// Harbor defaults: local Unix only. Pipe stays off until that egress exists.
     pub fn harbor() -> Self {
         Self {
             file: false,
             tor: false,
             unix: true,
-            pipe: true,
+            pipe: false,
             tcp: false,
             udp: false,
             webrtc: false,
             onion_to_tor: false,
+            block_hosts: Vec::new(),
+        }
+    }
+
+    /// Build a policy from the embedder's transport list.
+    ///
+    /// `None` keeps Compass defaults. A list loads only the named transports.
+    /// File stays on when the list includes TCP or Tor. Pipe stays off until
+    /// the pipe egress can open a connection.
+    pub fn from_allowed_transports(allowed: Option<&[crate::Transport]>) -> Self {
+        let Some(list) = allowed else {
+            return Self::compass();
+        };
+        let file = list
+            .iter()
+            .any(|transport| matches!(transport, crate::Transport::Tcp | crate::Transport::Tor));
+        Self {
+            file,
+            tor: list.contains(&crate::Transport::Tor),
+            unix: list.contains(&crate::Transport::Unix),
+            pipe: false,
+            tcp: list.contains(&crate::Transport::Tcp),
+            udp: false,
+            webrtc: false,
+            // A `.onion` host stays off TCP even when the caller loaded only TCP.
+            onion_to_tor: true,
             block_hosts: Vec::new(),
         }
     }
@@ -70,15 +97,15 @@ impl Policy {
 pub fn select_egress(url: &ParsedUrl, policy: &Policy) -> Result<String, TransportError> {
     if let Some(host) = &url.host {
         if host_blocked(host, &policy.block_hosts) {
-            return Err(TransportError::ConnectionFailed(
-                "host is blocked".into(),
-            ));
+            return Err(TransportError::ConnectionFailed("host is blocked".into()));
         }
     }
 
     if url.scheme == "file" {
         if !policy.file {
-            return Err(TransportError::ConnectionFailed("file is not loaded".into()));
+            return Err(TransportError::ConnectionFailed(
+                "file is not loaded".into(),
+            ));
         }
         return Ok("file".into());
     }
@@ -205,6 +232,34 @@ mod tests {
         let mut policy = Policy::compass();
         policy.block_hosts.push("tracker.example".into());
         assert!(select_egress(&parse("https://tracker.example/"), &policy).is_err());
+    }
+
+    #[test]
+    fn transport_restriction_loads_only_the_named_egress() {
+        let policy = Policy::from_allowed_transports(Some(&[crate::Transport::Tcp]));
+        assert!(policy.tcp);
+        assert!(!policy.tor);
+        assert!(!policy.unix);
+        assert_eq!(
+            select_egress(&parse("https://example.com/"), &policy).unwrap(),
+            "tcp"
+        );
+    }
+
+    #[test]
+    fn unix_only_restriction_matches_harbor() {
+        let policy = Policy::from_allowed_transports(Some(&[crate::Transport::Unix]));
+        assert!(!policy.file);
+        assert!(!policy.tcp);
+        assert!(!policy.tor);
+        assert!(select_egress(&parse("https://example.com/"), &policy).is_err());
+    }
+
+    #[test]
+    fn pipe_is_not_loaded_before_the_egress_exists() {
+        assert!(!Policy::compass().pipe);
+        assert!(!Policy::harbor().pipe);
+        assert!(select_egress(&parse("http::pipe///myapp/api"), &Policy::compass()).is_err());
     }
 
     #[test]

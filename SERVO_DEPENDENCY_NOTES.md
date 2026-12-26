@@ -4,17 +4,17 @@
 
 ## Current pin
 
-The Servo fork integration branch is **`marctjones/servo` `develop` at `3e4397f`** (Servo 0.9.0, plus the Webrender `derive_more` patch and the in-process Tor dialer).
+The Servo fork integration branch is **`marctjones/servo` `develop` at `4572e4c`** (Servo 0.9.0, plus the Webrender `derive_more` patch and the in-process Tor dialer).
 
 `cargo check --features servo,tor` succeeds against that pin. Painted page content and a live Arti bootstrap are not confirmed by that check.
 
 ```toml
-servo = { git = "https://github.com/marctjones/servo.git", rev = "3e4397fe76f1aff4949105a2cea479e9a7a13257", features = ["bundled"], optional = true }
+servo = { git = "https://github.com/marctjones/servo.git", rev = "4572e4c9f16da58dc91a22a38f11e8b5b486591d", features = ["bundled"], optional = true }
 ```
 
 Workspace `[patch]` entries on the Servo fork do not apply when Rigging is the root package. Rigging therefore also patches `webrender` to the vendored crate in that same Servo revision.
 
-On this pin the embed crate is named `servo`. `ServoBuilder` has no `with_connector`. Loads carry `RequestTransport`. Rigging requires embedder dials and installs TCP, Unix, and Tor dialers. Servo then refuses its own TCP and Unix connects and the Tor SOCKS5 fallback. Standalone Servo still uses its own dials when no embedder requires otherwise.
+On this pin the embed crate is named `servo`. Rigging installs an extended URL parser and a network hook. Page loads ask Rigging for each HTTP hop and each `file:` read. Leftover Servo dials are refused. Standalone Servo still uses its own loaders when no embedder installs those hooks.
 
 Do not treat the old `transport-layer` branch, fork `main` from Nov 2025, `c0583492d60`, or `/home/marc/servo` as the current integration pin.
 
