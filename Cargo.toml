@@ -55,6 +55,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["loggin
 webpki-roots = "1.0"
 rustls-pki-types = "1"
 futures = "0.3"
+flate2 = "1.1"
+brotli = "9.1"
 
 # Hyper integration (for transport layer)
 hyper = { version = "1", features = ["client", "http1"] }
@@ -98,6 +100,10 @@ accesskit = { version = "0.24", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[[example]]
+name = "page_load"
+required-features = ["servo", "tor"]
 
 # Workspace patches on the Servo fork do not apply when Rigging is the root package.
 # Use the fork's vendored Webrender so Arti and Servo compile in one process.

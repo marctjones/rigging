@@ -16,7 +16,6 @@ use crate::servoshell::stubs::ServoShellPreferences;
 use euclid::Size2D;
 use log::info;
 
-use crate::TransportUrl;
 use servo::{Opts, Preferences};
 
 /// Run the browser using direct servoshell embedding
@@ -31,7 +30,8 @@ pub fn run_browser(
 
     info!("Initializing browser (Servoshell direct embedding)...");
     info!("Window: {}x{}", config.width, config.height);
-    TransportUrl::parse(&config.url).map_err(|error| EmbedError::InvalidUrl(error.to_string()))?;
+    crate::ParsedUrl::parse(&config.url)
+        .map_err(|error| EmbedError::InvalidUrl(error.to_string()))?;
 
     // Create servoshell preferences
     let prefs = ServoShellPreferences {
@@ -40,8 +40,8 @@ pub fn run_browser(
         height: Some(config.height),
         headless: config.headless,
         webdriver_port: None,
-        exit_after_stable_image: false,
-        output_image_path: None,
+        exit_after_stable_image: config.screenshot_path.is_some(),
+        output_image_path: config.screenshot_path.clone(),
         initial_window_size: Size2D::new(config.width, config.height),
         device_pixel_ratio_override: None,
         screen_size_override: None,

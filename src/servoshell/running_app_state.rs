@@ -11,21 +11,39 @@ use std::rc::Rc;
 use crossbeam_channel::{Receiver, Sender};
 use euclid::Rect;
 use image::{DynamicImage, ImageFormat, RgbaImage};
+use ipc_channel::ipc::IpcSender;
 use log::{error, info, warn};
+use servo::pref;
+use servo::CSSPixel;
 use servo::GenericSender;
 use servo::WebViewId;
-use servo::pref;
-use ipc_channel::ipc::IpcSender;
-use servo::CSSPixel;
-use servo::{DeviceIntPoint, DeviceIntSize};
 use servo::{
-    AllowOrDenyRequest, AuthenticationRequest, EmbedderControl, EmbedderControlId, EventLoopWaker,
+    AllowOrDenyRequest,
+    AuthenticationRequest,
+    EmbedderControl,
+    EmbedderControlId,
+    EventLoopWaker,
     // GamepadHapticEffectType not exported in current Servo
-    InputEvent, InputEventId, InputEventResult, JSValue, LoadStatus,
-    MediaSessionEvent, PermissionRequest, ScreenshotCaptureError, Servo, ServoDelegate, ServoError,
-    TraversalId, WebDriverCommandMsg, WebDriverJSResult, WebDriverScriptCommand,
-    WebDriverSenders, WebView, WebViewDelegate,
+    InputEvent,
+    InputEventId,
+    InputEventResult,
+    JSValue,
+    LoadStatus,
+    MediaSessionEvent,
+    PermissionRequest,
+    ScreenshotCaptureError,
+    Servo,
+    ServoDelegate,
+    ServoError,
+    TraversalId,
+    WebDriverCommandMsg,
+    WebDriverJSResult,
+    WebDriverScriptCommand,
+    WebDriverSenders,
+    WebView,
+    WebViewDelegate,
 };
+use servo::{DeviceIntPoint, DeviceIntSize};
 use url::Url;
 
 // TODO: Re-enable these modules as they are ported from servoshell
@@ -231,11 +249,17 @@ impl RunningAppState {
         transport: servo::RequestTransport,
         unix_socket_path: Option<String>,
     ) {
-        eprintln!("[CREATE_WINDOW] ========== Creating window for URL: {} ==========", initial_url);
+        eprintln!(
+            "[CREATE_WINDOW] ========== Creating window for URL: {} ==========",
+            initial_url
+        );
         info!("🏠 Creating window for URL: {}", initial_url);
         let window = Rc::new(ServoShellWindow::new(platform_window));
         let window_id = window.id();
 
+        // Register the window before the WebView is built. Building it notifies
+        // the delegate, and that callback looks the window up by WebView id.
+        self.windows.borrow_mut().insert(window_id, window.clone());
         eprintln!("[CREATE_WINDOW] Calling create_and_activate_toplevel_webview");
         window.create_and_activate_toplevel_webview(
             self.clone(),
@@ -243,8 +267,6 @@ impl RunningAppState {
             transport,
             unix_socket_path,
         );
-        eprintln!("[CREATE_WINDOW] Webview created, inserting window into collection");
-        self.windows.borrow_mut().insert(window_id, window);
         eprintln!("[CREATE_WINDOW] ✓ Window registered in state");
         info!("   ✓ Window registered in state");
     }
@@ -307,7 +329,10 @@ impl RunningAppState {
         unsafe {
             SPIN_COUNT += 1;
             if SPIN_COUNT % 100 == 1 {
-                eprintln!("[SPIN_EVENT_LOOP] Spin #{} (logging every 100th call)", SPIN_COUNT);
+                eprintln!(
+                    "[SPIN_EVENT_LOOP] Spin #{} (logging every 100th call)",
+                    SPIN_COUNT
+                );
             }
         }
 
@@ -356,6 +381,12 @@ impl RunningAppState {
                 return Some(window.clone());
             }
         }
+        // WebViewBuilder notifies the delegate before the host adds the WebView
+        // to the window collection. A single open window is that host.
+        let windows = self.windows.borrow();
+        if windows.len() == 1 {
+            return windows.values().next().cloned();
+        }
         None
     }
 
@@ -385,6 +416,10 @@ impl RunningAppState {
             return;
         }
 
+        let title = webview
+            .page_title()
+            .map(|title| title.to_string())
+            .unwrap_or_default();
         webview.take_screenshot(None, move |image| {
             achieved_stable_image.set(true);
 
@@ -392,12 +427,23 @@ impl RunningAppState {
                 return;
             };
 
+            let title_path = output_path.with_file_name(format!(
+                "{}.title",
+                output_path
+                    .file_name()
+                    .map(|name| name.to_string_lossy())
+                    .unwrap_or_default()
+            ));
+            if let Err(error) = std::fs::write(&title_path, format!("{title}\n")) {
+                error!("Failed to save page title: {error}.");
+            }
+
             let image = match image {
                 Ok(image) => image,
                 Err(error) => {
                     error!("Could not take screenshot: {error:?}");
                     return;
-                },
+                }
             };
 
             let image_format = ImageFormat::from_path(&output_path).unwrap_or(ImageFormat::Png);
@@ -492,7 +538,7 @@ impl RunningAppState {
             // },
             _ => {
                 self.set_script_command_interrupt_sender(None);
-            },
+            }
         }
     }
 

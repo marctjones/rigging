@@ -139,12 +139,11 @@ impl ServoShellWindow {
         webview.paint();
         trace!("   Webview painted to offscreen framebuffer");
 
-        // Present the rendered frame
+        // Present the rendered frame. The event loop asks for the next repaint.
+        // Calling request_repaint here recurses in headless mode, where that
+        // request paints immediately.
         self.platform_window().rendering_context().present();
         trace!("   ✓ Frame presented to window");
-
-        // Request another redraw to keep the rendering loop going
-        self.platform_window().request_repaint(self);
     }
 
     /// Whether or not this [`ServoShellWindow`] has any [`WebView`]s.

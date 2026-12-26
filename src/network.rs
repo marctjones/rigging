@@ -6,6 +6,7 @@
 //! opens the chosen egress, and performs HTTP or a file read.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -16,6 +17,41 @@ use crate::parsed_url::ParsedUrl;
 use crate::peer::Peer;
 use crate::policy::{select_egress, Policy};
 use crate::types::TransportError;
+
+static TCP_FETCHES: AtomicUsize = AtomicUsize::new(0);
+static TOR_FETCHES: AtomicUsize = AtomicUsize::new(0);
+static UNIX_FETCHES: AtomicUsize = AtomicUsize::new(0);
+static FILE_READS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many fetches each egress has completed in this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EgressCounts {
+    pub tcp: usize,
+    pub tor: usize,
+    pub unix: usize,
+    pub file: usize,
+}
+
+/// Return the fetch counts recorded since the last reset.
+pub fn egress_counts() -> EgressCounts {
+    EgressCounts {
+        tcp: TCP_FETCHES.load(Ordering::SeqCst),
+        tor: TOR_FETCHES.load(Ordering::SeqCst),
+        unix: UNIX_FETCHES.load(Ordering::SeqCst),
+        file: FILE_READS.load(Ordering::SeqCst),
+    }
+}
+
+fn record_egress(egress: &str) {
+    let counter = match egress {
+        "tcp" => &TCP_FETCHES,
+        "tor" => &TOR_FETCHES,
+        "unix" => &UNIX_FETCHES,
+        "file" => &FILE_READS,
+        _ => return,
+    };
+    counter.fetch_add(1, Ordering::SeqCst);
+}
 
 /// One request from the engine.
 #[derive(Debug, Clone)]
@@ -59,6 +95,8 @@ impl RiggingNetwork {
     pub async fn fetch(&self, request: DataRequest) -> Result<DataResponse, TransportError> {
         let url = ParsedUrl::parse(&request.url)?;
         let egress = select_egress(&url, &self.policy)?;
+        record_egress(&egress);
+        log::info!("fetch used {egress}");
         match egress.as_str() {
             "file" => self.read_file(&url).await,
             "unix" => self.fetch_unix(&url, &request).await,
@@ -74,7 +112,9 @@ impl RiggingNetwork {
     pub async fn read_file_url(&self, url: &str) -> Result<DataResponse, TransportError> {
         let parsed = ParsedUrl::parse(url)?;
         if parsed.scheme != "file" {
-            return Err(TransportError::InvalidUrl("file read requires a file URL".into()));
+            return Err(TransportError::InvalidUrl(
+                "file read requires a file URL".into(),
+            ));
         }
         select_egress(&parsed, &self.policy)?;
         self.read_file(&parsed).await
@@ -116,10 +156,14 @@ impl RiggingNetwork {
             let response = self
                 .speak(stream, url, request, &path_and_query, false)
                 .await?;
-            Ok(finish(url, response, Peer {
-                remote_name: Some(socket.display().to_string()),
-                ..Peer::absent()
-            }))
+            Ok(finish(
+                url,
+                response,
+                Peer {
+                    remote_name: Some(socket.display().to_string()),
+                    ..Peer::absent()
+                },
+            ))
         }
         #[cfg(not(unix))]
         {
@@ -135,9 +179,10 @@ impl RiggingNetwork {
         url: &ParsedUrl,
         request: &DataRequest,
     ) -> Result<DataResponse, TransportError> {
-        let host = url.host.as_deref().ok_or_else(|| {
-            TransportError::ConnectionFailed("TCP egress needs a host".into())
-        })?;
+        let host = url
+            .host
+            .as_deref()
+            .ok_or_else(|| TransportError::ConnectionFailed("TCP egress needs a host".into()))?;
         let port = port_for(url);
         let stream = TcpStream::connect((host, port))
             .await
@@ -198,9 +243,7 @@ impl RiggingNetwork {
         #[cfg(not(feature = "tor"))]
         {
             let _ = (url, request);
-            Err(TransportError::ConnectionFailed(
-                "Tor is not loaded".into(),
-            ))
+            Err(TransportError::ConnectionFailed("Tor is not loaded".into()))
         }
     }
 
@@ -246,11 +289,12 @@ fn finish(url: &ParsedUrl, response: HttpResponse, peer: Peer) -> DataResponse {
 }
 
 fn port_for(url: &ParsedUrl) -> u16 {
-    url.port.unwrap_or(if url.scheme == "https" || url.scheme == "wss" {
-        443
-    } else {
-        80
-    })
+    url.port
+        .unwrap_or(if url.scheme == "https" || url.scheme == "wss" {
+            443
+        } else {
+            80
+        })
 }
 
 fn path_and_query(path: &str, query: Option<&str>) -> String {
@@ -288,6 +332,10 @@ fn mime_for_path(path: &Path) -> String {
 #[cfg(unix)]
 fn navigate_unix(path: &str) -> Result<(PathBuf, String), TransportError> {
     use std::os::unix::fs::FileTypeExt;
+    // A trailing slash makes metadata miss the socket and PathBuf::pop then
+    // skips the socket component entirely.
+    let path = path.trim_end_matches('/');
+    let path = if path.is_empty() { "/" } else { path };
     let mut candidate = PathBuf::from(path);
     loop {
         if let Ok(metadata) = std::fs::metadata(&candidate) {
@@ -323,9 +371,8 @@ where
         .with_root_certificates(roots)
         .with_no_client_auth();
     let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-    let name = rustls_pki_types::ServerName::try_from(server_name.to_string()).map_err(|error| {
-        TransportError::ConnectionFailed(error.to_string())
-    })?;
+    let name = rustls_pki_types::ServerName::try_from(server_name.to_string())
+        .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
     connector
         .connect(name, stream)
         .await
@@ -357,6 +404,43 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_fetch_accepts_a_trailing_slash_on_the_socket() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let path = std::env::temp_dir().join("rigging-unix-slash.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 1024];
+            let _ = stream.read(&mut buf).await.unwrap();
+            let body = b"<html>Harbor Unix socket</html>";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.write_all(body).await.unwrap();
+        });
+
+        let network = RiggingNetwork::new(Policy::harbor());
+        let url = format!("http::unix//{}/", path.display());
+        let response = network
+            .fetch(DataRequest {
+                url,
+                method: "GET".into(),
+                headers: vec![],
+                body: vec![],
+            })
+            .await
+            .unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"<html>Harbor Unix socket</html>");
+        server.await.unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[tokio::test]
     async fn harbor_fetch_refuses_https() {
         let network = RiggingNetwork::new(Policy::harbor());
@@ -369,6 +453,8 @@ mod tests {
             })
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("no egress") || error.to_string().contains("not loaded"));
+        assert!(
+            error.to_string().contains("no egress") || error.to_string().contains("not loaded")
+        );
     }
 }

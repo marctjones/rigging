@@ -123,8 +123,15 @@ impl BrowserBuilder {
 
     /// Validate the configuration before running
     fn validate_config(&self) -> Result<(), EmbedError> {
-        crate::TransportUrl::parse(&self.config.url)
+        let parsed = crate::ParsedUrl::parse(&self.config.url)
             .map_err(|error| EmbedError::InvalidUrl(error.to_string()))?;
+        if let Some(egress) = parsed.egress.as_deref() {
+            for part in egress.split('+') {
+                if !matches!(part, "tcp" | "tor" | "unix" | "pipe") {
+                    return Err(EmbedError::InvalidUrl(format!("unknown transport {part}")));
+                }
+            }
+        }
 
         // Check window size is reasonable
         if self.config.width == 0 || self.config.height == 0 {

@@ -5,6 +5,8 @@
 //! HTTP/1.1 on a stream the egress already opened. TLS, when required, is
 //! terminated here. Redirects are returned as one hop.
 
+use std::io::Read;
+
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::types::TransportError;
@@ -165,11 +167,74 @@ where
         }
     }
 
+    let body = decode_body(&mut headers, rest)?;
     Ok(HttpResponse {
         status,
         headers,
-        body: rest,
+        body,
     })
+}
+
+fn decode_body(
+    headers: &mut Vec<(String, Vec<u8>)>,
+    body: Vec<u8>,
+) -> Result<Vec<u8>, TransportError> {
+    let encoding = headers.iter().find_map(|(name, value)| {
+        name.eq_ignore_ascii_case("content-encoding")
+            .then(|| String::from_utf8_lossy(value).trim().to_ascii_lowercase())
+    });
+    let Some(encoding) = encoding else {
+        return Ok(body);
+    };
+    if encoding.is_empty() || encoding == "identity" {
+        return Ok(body);
+    }
+
+    let decoded = match encoding.as_str() {
+        "gzip" | "x-gzip" => {
+            let mut decoder = flate2::read::GzDecoder::new(body.as_slice());
+            let mut decoded = Vec::new();
+            decoder
+                .read_to_end(&mut decoded)
+                .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+            decoded
+        }
+        "deflate" => {
+            let mut decoder = flate2::read::ZlibDecoder::new(body.as_slice());
+            let mut decoded = Vec::new();
+            if decoder.read_to_end(&mut decoded).is_err() {
+                decoded.clear();
+                let mut decoder = flate2::read::DeflateDecoder::new(body.as_slice());
+                decoder
+                    .read_to_end(&mut decoded)
+                    .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+            }
+            decoded
+        }
+        "br" => {
+            let mut decoder = brotli::Decompressor::new(body.as_slice(), 4096);
+            let mut decoded = Vec::new();
+            decoder
+                .read_to_end(&mut decoded)
+                .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+            decoded
+        }
+        other => {
+            return Err(TransportError::ConnectionFailed(format!(
+                "unsupported content encoding {other}"
+            )));
+        }
+    };
+
+    headers.retain(|(name, _)| {
+        !name.eq_ignore_ascii_case("content-encoding")
+            && !name.eq_ignore_ascii_case("content-length")
+    });
+    headers.push((
+        "Content-Length".into(),
+        decoded.len().to_string().into_bytes(),
+    ));
+    Ok(decoded)
 }
 
 async fn read_chunked<S>(stream: &mut S, mut buf: Vec<u8>) -> Result<Vec<u8>, TransportError>
@@ -218,9 +283,61 @@ where
     Ok(body)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gzip_body_is_decoded_before_servo_sees_it() {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        use std::io::Write;
+        encoder.write_all(b"<html>Example Domain</html>").unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut headers = vec![
+            ("Content-Encoding".into(), b"gzip".to_vec()),
+            (
+                "Content-Length".into(),
+                compressed.len().to_string().into_bytes(),
+            ),
+        ];
+        let body = decode_body(&mut headers, compressed).unwrap();
+        assert_eq!(body, b"<html>Example Domain</html>");
+        assert!(headers
+            .iter()
+            .all(|(name, _)| !name.eq_ignore_ascii_case("content-encoding")));
+    }
+
+    #[test]
+    fn brotli_body_is_decoded_before_servo_sees_it() {
+        let mut compressed = Vec::new();
+        {
+            let mut encoder = brotli::CompressorWriter::new(&mut compressed, 4096, 5, 22);
+            use std::io::Write;
+            encoder.write_all(b"<html>Example Domain</html>").unwrap();
+        }
+        let mut headers = vec![
+            ("Content-Encoding".into(), b"br".to_vec()),
+            (
+                "Content-Length".into(),
+                compressed.len().to_string().into_bytes(),
+            ),
+        ];
+        let body = decode_body(&mut headers, compressed).unwrap();
+        assert_eq!(body, b"<html>Example Domain</html>");
+        assert!(headers
+            .iter()
+            .all(|(name, _)| !name.eq_ignore_ascii_case("content-encoding")));
+    }
+}
+
 fn hop_by_hop(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "connection" | "keep-alive" | "proxy-connection" | "transfer-encoding" | "upgrade" | "content-length"
+        "connection"
+            | "keep-alive"
+            | "proxy-connection"
+            | "transfer-encoding"
+            | "upgrade"
+            | "content-length"
     )
 }

@@ -107,7 +107,7 @@ pub mod embed;
 pub mod servoshell;
 
 // Transport layer re-exports
-pub use network::{DataRequest, DataResponse, RiggingNetwork};
+pub use network::{egress_counts, DataRequest, DataResponse, EgressCounts, RiggingNetwork};
 pub use parsed_url::ParsedUrl;
 pub use peer::Peer;
 pub use policy::{select_egress, Policy};

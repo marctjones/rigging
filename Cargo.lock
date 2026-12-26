@@ -7691,10 +7691,12 @@ version = "0.2.0"
 dependencies = [
  "accesskit",
  "arti-client",
+ "brotli",
  "crossbeam-channel",
  "dpi",
  "egui-winit",
  "euclid",
+ "flate2",
  "futures",
  "gilrs",
  "glow",
