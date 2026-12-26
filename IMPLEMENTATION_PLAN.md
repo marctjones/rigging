@@ -34,7 +34,7 @@ Rigging's distinct feature is **embedded extended transports** and the **extende
 ┌─────────────────────────────────────────────────────────────────┐
 │                    SERVO                                         │
 │  - WebRender, Stylo, Layout, Script, etc.                       │
-│  - Integration pin: marctjones/servo develop @ b07d962           │
+│  - Integration pin: marctjones/servo develop @ db0b590           │
 │  - Rigging builds that tree with features servo,tor              │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -67,16 +67,17 @@ Not done, or only partly true:
 - `BrowserConfig::unix_only()` stores `allowed_transports`, but the Servo backend never reads that field or `connector_config`
 - Harbor deny of TCP, UDP, and IP is not enforced. A Unix connector default is not that deny
 - Compass per-transport hard off is not implemented in the embed path
-- Servo pin is `marctjones/servo` `develop` at `b07d962`. `cargo check --features servo,tor` succeeds
+- Servo pin is `marctjones/servo` `develop` at `db0b590`. `cargo check --features servo,tor` succeeds
 - Rigging `TorConnector` bootstraps Arti in-process. Page loads go through Rigging's network, not Servo's own HTTP client
 - `BrowserConfig::unix_only()` installs Harbor policy. Compass defaults leave TCP, UDP, and WebRTC off
 - `tests/page_loads.sh` checks painted Compass and Harbor loads
+- `tests/transport_loads.sh` checks a TCP-on clearnet load, the same load with TCP and Tor off, and the same load over Tor with TCP off
 - Named pipes, WebSockets, UDP, and chains fail closed
 - `egui-winit` is still a Servo-feature dependency even though Rigging strips egui chrome
 
 **GUI status:** Compass default `https://example.com/` paints over Tor with TCP unused. Harbor policy paints `http::unix///tmp/app.sock/`.
 
-**Current priority:** loads go through the embedder network on `b07d962`. WebSockets stay fail-closed until a stream can be returned. Leftover Servo dial modules can shrink after the fork stops compiling them. Do not start Harbor or Compass product work from this crate.
+**Current priority:** loads go through the embedder network on `db0b590`. WebSockets stay fail-closed until a stream can be returned. The fork no longer compiles leftover dial modules. Do not start Harbor or Compass product work from this crate.
 
 ---
 
@@ -254,7 +255,7 @@ Crate version is already `0.2.0`.
 - [x] Patch set for that tree exists
 - [x] Public embed API (`BrowserBuilder`)
 - [x] Harbor can launch the embed API
-- [x] Portable Servo dependency on the fork integration branch (`develop` `b07d962`)
+- [x] Portable Servo dependency on the fork integration branch (`develop` `db0b590`)
 - [x] TCP embedding for Compass when TCP is on
 - [x] Tor embedding for Compass
 - [x] Harbor can deny TCP, UDP, and IP
@@ -288,7 +289,7 @@ Crate version is already `0.2.0`.
 
 ### Servo
 
-- Integration branch: `marctjones/servo` `develop` at `b07d962`
+- Integration branch: `marctjones/servo` `develop` at `db0b590`
 - `components/net/` - request hook into Rigging
 - `components/servo/` - crate name `servo` on that tree, with `WebView` / `WebViewBuilder`
 - `ports/servoshell/` - original shell the internal host was copied from
@@ -313,7 +314,7 @@ Crate version is already `0.2.0`.
 
 | Crate | Purpose |
 |-------|---------|
-| servo | git dependency on `marctjones/servo` `develop` `b07d962` |
+| servo | git dependency on `marctjones/servo` `develop` `db0b590` |
 | winit | Window management |
 | surfman | GPU surface |
 | euclid | Geometry |
@@ -325,7 +326,7 @@ The `webview` feature (wry/tao) remains optional and is documented as not recomm
 
 ## Open Questions
 
-1. The fork at `b07d962` asks the embedder for HTTP, file, and WebSocket opens. WebSockets stay fail-closed until a stream can be returned. The fork still defines the hook types itself and still compiles leftover dial modules.
+1. The fork at `db0b590` asks the embedder for HTTP, file, and WebSocket opens. WebSockets stay fail-closed until a stream can be returned. The fork no longer compiles leftover dial modules.
 2. Tor is in-process Arti. Corsair is not on the load path.
 3. Loopback TCP still counts as TCP for Compass hard-off. Compass defaults leave TCP off.
 4. Named pipes stay fail closed until a pipe plugin exists. The Unix proof does not need them.

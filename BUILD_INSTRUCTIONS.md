@@ -2,7 +2,7 @@
 
 **Last updated:** 25 Dec 2026 (America/New_York)
 
-The Servo fork integration branch is `develop` at `b07d962`. The `servo` feature git-depends on that revision. Build with Rust 1.99.1.
+The Servo fork integration branch is `develop` at `db0b590`. The `servo` feature git-depends on that revision. Build with Rust 1.99.1.
 
 ```bash
 cargo check --features servo,tor

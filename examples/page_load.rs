@@ -1,4 +1,4 @@
-//! Headless page load used by the repeatable Compass and Harbor checks.
+//! Headless page load used by the repeatable Compass, Harbor, TCP, and closed checks.
 //!
 //! ```text
 //! cargo run --example page_load --features servo,tor -- \
@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process;
 
 use rigging::embed::{BrowserBuilder, BrowserConfig};
+use rigging::Transport;
 
 fn main() {
     let mut url = None;
@@ -42,11 +43,15 @@ fn main() {
     let mut config = BrowserConfig::new(url)
         .with_size(800, 600)
         .with_screenshot(&screenshot);
-    if policy == "harbor" {
-        config = config.unix_only();
-    } else if policy != "compass" {
-        eprintln!("--policy must be compass or harbor");
-        process::exit(2);
+    match policy.as_str() {
+        "compass" => {}
+        "harbor" => config = config.unix_only(),
+        "tcp" => config = config.with_transport_restriction(vec![Transport::Tcp]),
+        "closed" => config = config.with_transport_restriction(Vec::new()),
+        _ => {
+            eprintln!("--policy must be compass, harbor, tcp, or closed");
+            process::exit(2);
+        }
     }
 
     if let Err(error) = BrowserBuilder::new().config(config).run() {

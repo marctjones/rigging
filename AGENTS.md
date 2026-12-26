@@ -21,7 +21,7 @@ Stated by Marc Jones on 2026-12-25:
 - Harbor must be able to **deny TCP, UDP, and IP**.
 - Compass can turn **individual transports hard off**.
 - Corsair is temporary until Arti can be embedded safely in Rigging.
-- The Servo fork integration branch is **`develop` at `b07d962`**. Rigging builds that tree with `--features servo,tor`.
+- The Servo fork integration branch is **`develop` at `db0b590`**. Rigging builds that tree with `--features servo,tor`.
 
 ## Project overview
 
@@ -134,7 +134,7 @@ Corsair stays a separate process only until Arti can be embedded safely in Riggi
 
 ## Servo pin
 
-Integration branch: `marctjones/servo` `develop` at `b07d962` (Servo 0.9.0, URL parser hook, and network hook).
+Integration branch: `marctjones/servo` `develop` at `db0b590` (Servo 0.9.0, URL parser hook, and network hook).
 
 Rigging's `servo` feature git-depends on that revision. `cargo check --features servo,tor` succeeds. Tor in Rigging is in-process Arti. `tests/page_loads.sh` checks the Compass default load and the Harbor Unix load. Do not reapply Servo patch files.
 
@@ -236,7 +236,7 @@ Before a change, check Harbor can still start `BrowserBuilder` on a Unix URL, Co
 
 ### 8. Do not cite the wrong Servo tree
 
-Current integration pin is `develop` `b07d962`. Say so.
+Current integration pin is `develop` `db0b590`. Say so.
 
 ## Tests
 

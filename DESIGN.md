@@ -141,7 +141,7 @@ When Arti can be embedded safely in Rigging, the separate Corsair process can go
 
 ## Servo pin
 
-The Servo fork integration branch is **`develop` at `b07d962`** (Servo 0.9.0, plus the Webrender patch, the extended URL parser, and the network hook). Fork `main` stays the release branch until a release is requested.
+The Servo fork integration branch is **`develop` at `db0b590`** (Servo 0.9.0, plus the Webrender patch, the extended URL parser, and the network hook). Fork `main` stays the release branch until a release is requested.
 
 Rigging builds that tree with `--features servo,tor`. Painted page content is still unconfirmed.
 
