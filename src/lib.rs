@@ -94,8 +94,6 @@ pub mod tcp_connector;
 pub mod tor_connector;
 
 #[cfg(feature = "servo")]
-mod servo_dialers;
-#[cfg(feature = "servo")]
 mod servo_network;
 
 pub mod composed;

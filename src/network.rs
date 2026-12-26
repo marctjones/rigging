@@ -489,6 +489,12 @@ mod tests {
         );
         assert!(!network.udp_allowed());
         assert!(!network.webrtc_allowed());
+        assert!(!Policy::compass().udp);
+        assert!(!Policy::compass().webrtc);
+        assert!(!Policy::harbor().udp);
+        assert!(!Policy::harbor().webrtc);
+        assert!(!RiggingNetwork::new(Policy::harbor()).udp_allowed());
+        assert!(!RiggingNetwork::new(Policy::harbor()).webrtc_allowed());
     }
 
     #[cfg(unix)]

@@ -3,12 +3,13 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 //! Install Rigging as Servo's network. Servo keeps CORS, cookies, and redirects.
+//! Page loads ask this network. Rigging does not install leftover Servo dialers.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use servo::net::network_hook::{self, DataRequest, DataResponse, Network};
+use servo::net::network_hook::{self, DataRequest, DataResponse, Network, Peer};
 use servo::{ExtendedUrl, ExtendedUrlParser};
 
 use crate::network::RiggingNetwork;
@@ -27,20 +28,10 @@ impl Network for ServoNetwork {
         Box::pin(async move {
             let response = self
                 .inner
-                .fetch(crate::DataRequest {
-                    url: request.url,
-                    method: request.method,
-                    headers: request.headers,
-                    body: request.body,
-                })
+                .fetch(request_from_servo(request))
                 .await
                 .map_err(|error| error.to_string())?;
-            Ok(DataResponse {
-                url: response.url,
-                status: response.status,
-                headers: response.headers,
-                body: response.body,
-            })
+            Ok(response_to_servo(response))
         })
     }
 
@@ -54,13 +45,62 @@ impl Network for ServoNetwork {
                 .read_file_url(&url)
                 .await
                 .map_err(|error| error.to_string())?;
-            Ok(DataResponse {
-                url: response.url,
-                status: response.status,
-                headers: response.headers,
-                body: response.body,
-            })
+            Ok(response_to_servo(response))
         })
+    }
+
+    fn open_websocket(
+        &self,
+        request: DataRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<DataResponse, String>> + Send + '_>> {
+        Box::pin(async move {
+            // A successful open would still need a live stream. Rigging cannot
+            // return that stream, so the open stays refused.
+            match self.inner.open_websocket(request_from_servo(request)).await {
+                Ok(_) => Err("WebSocket stream is not available".into()),
+                Err(error) => Err(error.to_string()),
+            }
+        })
+    }
+
+    fn udp_allowed(&self) -> bool {
+        self.inner.udp_allowed()
+    }
+
+    fn webrtc_allowed(&self) -> bool {
+        self.inner.webrtc_allowed()
+    }
+}
+
+fn request_from_servo(request: DataRequest) -> crate::DataRequest {
+    crate::DataRequest {
+        url: request.url,
+        method: request.method,
+        headers: request.headers,
+        body: request.body,
+    }
+}
+
+fn response_to_servo(response: crate::DataResponse) -> DataResponse {
+    DataResponse {
+        url: response.url,
+        status: response.status,
+        headers: response.headers,
+        body: response.body,
+        peer: peer_to_servo(response.peer),
+    }
+}
+
+/// Copy the peer the egress returned. Absent fields stay absent.
+fn peer_to_servo(peer: crate::Peer) -> Peer {
+    Peer {
+        local_name: peer.local_name,
+        remote_name: peer.remote_name,
+        ip: peer.ip,
+        port: peer.port,
+        unix_uid: peer.unix_uid,
+        unix_gid: peer.unix_gid,
+        unix_pid: peer.unix_pid,
     }
 }
 
@@ -91,16 +131,15 @@ fn extended_from_parsed(url: crate::ParsedUrl) -> ExtendedUrl {
     }
 }
 
-/// Install `policy` as the process network and close UDP until Rigging implements it.
+/// Install `policy` as the process network.
+///
+/// Compass and Harbor defaults keep UDP and WebRTC off through that policy.
+/// Leftover dial, DNS, and Tor install APIs are not called.
 pub fn install_servo_network(policy: Policy) -> Result<(), TransportError> {
-    let udp = policy.udp;
     servo::install_extended_url_parser(Arc::new(ServoUrlParser))
         .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
     network_hook::install(Arc::new(ServoNetwork {
         inner: RiggingNetwork::new(policy),
     }))
-    .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
-    servo::net_traits::transport_policy::set_udp_allowed(udp);
-    // Page loads use the network hook. Any Servo path that still dials is refused.
-    crate::servo_dialers::refuse_servo_dials()
+    .map_err(|error| TransportError::ConnectionFailed(error.to_string()))
 }

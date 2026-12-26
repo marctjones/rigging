@@ -124,13 +124,13 @@ Transport URL parsing works with the default features. Embedding Servo needs `--
 
 ## Corsair
 
-Tor in this crate uses `TorConnector`, which bootstraps Arti 0.49 in-process. When the `servo` and `tor` features are both on, Rigging installs that client as Servo's Tor dialer.
+Tor in this crate uses `TorConnector`, which bootstraps Arti 0.49 in-process. Page loads that select Tor go through Rigging's network.
 
 Corsair was the interim daemon. The `tor` feature no longer talks to it.
 
 ## Servo pin
 
-The Servo fork integration branch is `develop` at `4572e4c` (Servo 0.9.0, plus the Webrender patch and request hook).
+The Servo fork integration branch is `develop` at `b07d962` (Servo 0.9.0, plus the Webrender patch and request hook).
 
 `cargo check --features servo,tor` builds that tree. The embed crate is `servo`. `tests/page_loads.sh` checks a painted Compass default load of `https://example.com/` with TCP unused, and a painted Harbor load of `http::unix///tmp/app.sock/`.
 
@@ -162,7 +162,7 @@ rigging/
 - Rigging owns HTTP, TLS, file reads, Unix, TCP, and in-process Tor. Fetch carries the method and body.
 - Compass defaults paint `https://example.com/` over Tor with TCP unused. Harbor policy paints a page from a local Unix socket.
 - Named pipes, WebSockets, UDP, and egress chains fail closed until those plugins exist.
-- The Servo pin is `marctjones/servo` `develop` `4572e4c`. Engine POST bodies and WebSocket opens still wait on a later fork commit.
+- The Servo pin is `marctjones/servo` `develop` `b07d962`. WebSocket opens stay fail-closed until a stream can be returned.
 
 ## Related projects
 
