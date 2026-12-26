@@ -75,6 +75,11 @@
 //! - `servo` - Enable embedded Servo browser engine
 
 // Transport layer modules
+pub mod http_exchange;
+pub mod network;
+pub mod parsed_url;
+pub mod peer;
+pub mod policy;
 pub mod transport_url;
 pub mod types;
 
@@ -89,6 +94,8 @@ pub mod tor_connector;
 
 #[cfg(feature = "servo")]
 mod servo_dialers;
+#[cfg(feature = "servo")]
+mod servo_network;
 
 pub mod composed;
 
@@ -100,8 +107,15 @@ pub mod embed;
 pub mod servoshell;
 
 // Transport layer re-exports
+pub use network::{DataRequest, DataResponse, RiggingNetwork};
+pub use parsed_url::ParsedUrl;
+pub use peer::Peer;
+pub use policy::{select_egress, Policy};
 pub use transport_url::TransportUrl;
 pub use types::{Transport, TransportChain, TransportError};
+
+#[cfg(feature = "servo")]
+pub use servo_network::install_servo_network;
 
 #[cfg(feature = "unix")]
 pub use unix_connector::UnixConnector;

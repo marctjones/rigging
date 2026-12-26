@@ -54,13 +54,14 @@ pub fn run_browser(
         .install_default()
         .ok(); // Ignore error if already installed
 
-    crate::servo_dialers::install_servo_transports(config.allowed_transports.as_deref()).map_err(
-        |error| {
-            EmbedError::InitFailed(format!(
-                "Could not install Rigging transport dialers: {error}"
-            ))
-        },
-    )?;
+    let policy = if config.allowed_transports.as_deref() == Some(&[crate::Transport::Unix][..]) {
+        crate::Policy::harbor()
+    } else {
+        crate::Policy::compass()
+    };
+    crate::install_servo_network(policy).map_err(|error| {
+        EmbedError::InitFailed(format!("Could not install Rigging network: {error}"))
+    })?;
 
     // Create Servo opts
     let opts = Opts::default();
