@@ -116,20 +116,15 @@ Transport URL parsing works with the default features. Embedding Servo needs `--
 
 ## Corsair
 
-Tor in this crate currently uses `TorConnector`: a Unix socket to Corsair, length-prefixed bincode, default path `/tmp/servo-sockets/corsair.sock`. That is not SOCKS5.
+Tor in this crate uses `TorConnector`, which bootstraps Arti 0.49 in-process. When the `servo` and `tor` features are both on, Rigging installs that client as Servo's Tor dialer.
 
-Corsair is a separate process only until Arti can be embedded safely in Rigging. If Arti can live in-process, the daemon is not required.
+Corsair was the interim daemon. The `tor` feature no longer talks to it.
 
 ## Servo pin
 
-The Servo fork integration branch is `develop` at `4b87d3a` (Servo 0.9.0).
+The Servo fork integration branch is `develop` at `746cc4e` (Servo 0.9.0, plus the Webrender patch and Tor dialer).
 
-**Current Rigging does not yet build that tree.**
-
-- This crate's `servo` feature still path-depends on `libservo` under `/home/marc/servo`
-- Headed embed calls `ServoBuilder::with_connector`
-- `develop` names the embed crate `servo`, has no `with_connector`, and routes Tor through SOCKS5 on localhost TCP
-- Older notes that cite Servo `c0583492d60` or a `transport-layer` branch are not the current integration pin
+`cargo check --features servo,tor` builds that tree. The embed crate is `servo`. Loads use `RequestTransport`. Painted page content is still unconfirmed.
 
 See [DESIGN.md](./DESIGN.md) for the full transport, policy, and pin design, and [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for remaining work.
 

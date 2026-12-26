@@ -2,7 +2,11 @@
 
 **Last updated:** 25 Dec 2026 (America/New_York)
 
-The Servo fork integration branch is `develop` at `4b87d3a`. **Current Rigging does not yet build that tree.** The `servo` feature still path-depends on `libservo` under `/home/marc/servo`. The commands below describe that local path build.
+The Servo fork integration branch is `develop` at `746cc4e`. The `servo` feature git-depends on that revision. Build with Rust 1.99.1.
+
+```bash
+cargo check --features servo,tor
+```
 
 Rigging's product is embedded extended transports and the extended URL path specification. A successful compile is the embed host for those transports, using `BrowserBuilder`.
 

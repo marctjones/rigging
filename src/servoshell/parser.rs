@@ -2,49 +2,54 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Stub for URL parsing (TODO: port from servoshell)
+//! URL parsing for the Rigging embed host.
+//!
+//! Extended URLs such as `http::unix///tmp/app.sock/` and `http::tor//example.onion/`
+//! are split into a Servo URL plus the transport Servo should use for the load.
 
-use servo::ServoUrl;
+use servo::{RequestTransport, ServoUrl};
 
-/// Get default URL from optional string
-///
-/// Handles transport-aware URLs by converting them for Servo's parser.
-/// The actual HTTP requests will use the original transport URL via the connector.
-pub fn get_default_url(url: Option<&str>) -> ServoUrl {
-    match url {
-        Some(url_str) => {
-            // Convert transport-aware URLs for Servo's parser
-            let converted_url = convert_transport_url_for_parser(url_str);
+use crate::{Transport, TransportUrl};
 
-            eprintln!("[Parser] Original URL: {}", url_str);
-            eprintln!("[Parser] Converted URL: {}", converted_url);
+/// Parse the startup URL into the Servo URL, transport, and optional Unix socket path.
+pub fn get_default_url(url: Option<&str>) -> (ServoUrl, RequestTransport, Option<String>) {
+    let Some(url_str) = url else {
+        return (
+            ServoUrl::parse("about:blank").unwrap(),
+            RequestTransport::Tcp,
+            None,
+        );
+    };
 
-            ServoUrl::parse(&converted_url).unwrap_or_else(|e| {
-                eprintln!("[Parser] Failed to parse URL '{}': {}", converted_url, e);
-                ServoUrl::parse("about:blank").unwrap()
-            })
+    if url_str.contains("::") {
+        if let Ok(transport_url) = TransportUrl::parse(url_str) {
+            let transport = request_transport(transport_url.transport());
+            let socket_path = transport_url.unix_socket_path().map(str::to_string);
+            let servo_url = ServoUrl::from_url(transport_url.url().clone());
+            return (servo_url, transport, socket_path);
         }
-        None => ServoUrl::parse("about:blank").unwrap(),
     }
+
+    let servo_url = ServoUrl::parse(url_str).unwrap_or_else(|error| {
+        eprintln!("[Parser] Failed to parse URL: {error}");
+        ServoUrl::parse("about:blank").unwrap()
+    });
+    let transport = if servo_url
+        .host_str()
+        .is_some_and(|host| host.ends_with(".onion"))
+    {
+        RequestTransport::Tor
+    } else {
+        RequestTransport::Tcp
+    };
+    (servo_url, transport, None)
 }
 
-/// Convert transport-aware URL to standard URL for Servo's parser
-///
-/// This is only used for Servo's URL parser which doesn't understand transport prefixes.
-/// The actual HTTP connector receives the original transport URL and handles it correctly.
-fn convert_transport_url_for_parser(url: &str) -> String {
-    if url.contains("::unix") {
-        // Unix socket URL - use localhost as placeholder for parser
-        // The connector will parse the actual socket path from the original URL
-        "http://localhost/".to_string()
-    } else if url.contains("::tor") {
-        // Tor URL - convert to standard URL format
-        url.replace("::tor:", "://")
-    } else if url.contains("::tcp") {
-        // TCP URL - remove transport prefix
-        url.replace("::tcp:", "://")
-    } else {
-        // Standard URL - return as-is
-        url.to_string()
+fn request_transport(transport: Transport) -> RequestTransport {
+    match transport {
+        Transport::Unix => RequestTransport::Unix,
+        Transport::Tor => RequestTransport::Tor,
+        Transport::Quic => RequestTransport::Quic,
+        _ => RequestTransport::Tcp,
     }
 }

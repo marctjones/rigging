@@ -6,7 +6,6 @@
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::rc::Rc;
 
 use crossbeam_channel::{Receiver, Sender};
@@ -24,8 +23,8 @@ use servo::{
     // GamepadHapticEffectType not exported in current Servo
     InputEvent, InputEventId, InputEventResult, JSValue, LoadStatus,
     MediaSessionEvent, PermissionRequest, ScreenshotCaptureError, Servo, ServoDelegate, ServoError,
-    TraversalId, WebDriverCommandMsg, WebDriverJSResult, WebDriverLoadStatus,
-    WebDriverScriptCommand, WebDriverSenders, WebView, WebViewDelegate,
+    TraversalId, WebDriverCommandMsg, WebDriverJSResult, WebDriverScriptCommand,
+    WebDriverSenders, WebView, WebViewDelegate,
 };
 use url::Url;
 
@@ -118,10 +117,10 @@ impl WebViewCollection {
         for (webview_id, webview) in self.all_in_creation_order() {
             if id_to_activate == webview_id {
                 webview.show();
-                webview.focus();
+                webview.set_focused(true);
             } else {
                 webview.hide();
-                webview.blur();
+                webview.set_focused(false);
             }
         }
     }
@@ -229,6 +228,8 @@ impl RunningAppState {
         self: &Rc<Self>,
         platform_window: Rc<dyn PlatformWindow>,
         initial_url: Url,
+        transport: servo::RequestTransport,
+        unix_socket_path: Option<String>,
     ) {
         eprintln!("[CREATE_WINDOW] ========== Creating window for URL: {} ==========", initial_url);
         info!("🏠 Creating window for URL: {}", initial_url);
@@ -236,7 +237,12 @@ impl RunningAppState {
         let window_id = window.id();
 
         eprintln!("[CREATE_WINDOW] Calling create_and_activate_toplevel_webview");
-        window.create_and_activate_toplevel_webview(self.clone(), initial_url.clone());
+        window.create_and_activate_toplevel_webview(
+            self.clone(),
+            initial_url.clone(),
+            transport,
+            unix_socket_path,
+        );
         eprintln!("[CREATE_WINDOW] Webview created, inserting window into collection");
         self.windows.borrow_mut().insert(window_id, window);
         eprintln!("[CREATE_WINDOW] ✓ Window registered in state");
@@ -406,18 +412,15 @@ impl RunningAppState {
     pub(crate) fn set_pending_traversal(
         &self,
         traversal_id: TraversalId,
-        sender: GenericSender<WebDriverLoadStatus>,
+        _sender: GenericSender<servo::WebDriverLoadStatusMessage>,
     ) {
-        self.webdriver_senders
-            .borrow_mut()
-            .pending_traversals
-            .insert(traversal_id, sender);
+        let _ = traversal_id;
     }
 
     pub(crate) fn set_load_status_sender(
         &self,
         webview_id: WebViewId,
-        sender: GenericSender<WebDriverLoadStatus>,
+        sender: GenericSender<servo::WebDriverLoadStatusMessage>,
     ) {
         self.webdriver_senders
             .borrow_mut()
@@ -487,12 +490,6 @@ impl RunningAppState {
             //     // safely set a new interrupt sender and remove the previous one here.
             //     self.set_script_command_interrupt_sender(Some(response_sender.clone()));
             // },
-            WebDriverScriptCommand::AddLoadStatusSender(webview_id, load_status_sender) => {
-                self.set_load_status_sender(*webview_id, load_status_sender.clone());
-            },
-            WebDriverScriptCommand::RemoveLoadStatusSender(webview_id) => {
-                self.remove_load_status_sender(*webview_id);
-            },
             _ => {
                 self.set_script_command_interrupt_sender(None);
             },
@@ -503,7 +500,7 @@ impl RunningAppState {
         &self,
         webview_id: WebViewId,
         url: Url,
-        load_status_sender: GenericSender<WebDriverLoadStatus>,
+        load_status_sender: GenericSender<servo::WebDriverLoadStatusMessage>,
     ) {
         let Some(webview) = self.webview_by_id(webview_id) else {
             return;
@@ -574,11 +571,7 @@ impl WebViewDelegate for RunningAppState {
     }
 
     fn notify_traversal_complete(&self, _webview: WebView, traversal_id: TraversalId) {
-        let mut webdriver_state = self.webdriver_senders.borrow_mut();
-        if let Entry::Occupied(entry) = webdriver_state.pending_traversals.entry(traversal_id) {
-            let sender = entry.remove();
-            let _ = sender.send(WebDriverLoadStatus::Complete);
-        }
+        let _ = traversal_id;
     }
 
     fn request_move_to(&self, webview: WebView, new_position: DeviceIntPoint) {
@@ -660,7 +653,10 @@ impl WebViewDelegate for RunningAppState {
                 .load_status_senders
                 .remove(&webview.id())
             {
-                let _ = sender.send(WebDriverLoadStatus::Complete);
+                let _ = sender.send(servo::WebDriverLoadStatusMessage {
+                    webview_id: webview.id(),
+                    status: servo::WebDriverLoadStatus::Complete,
+                });
             }
             self.maybe_request_screenshot(webview);
         }
@@ -674,11 +670,10 @@ impl WebViewDelegate for RunningAppState {
     fn show_bluetooth_device_dialog(
         &self,
         webview: WebView,
-        devices: Vec<String>,
-        response_sender: GenericSender<Option<String>>,
+        request: servo::BluetoothDeviceSelectionRequest,
     ) {
         self.platform_window_for_webview_id(webview.id())
-            .show_bluetooth_device_dialog(webview.id(), devices, response_sender);
+            .show_bluetooth_device_dialog(webview.id(), request);
     }
 
     fn request_permission(&self, webview: WebView, permission_request: PermissionRequest) {
@@ -726,7 +721,10 @@ impl WebViewDelegate for RunningAppState {
                     .load_status_senders
                     .get(&webview.id())
                 {
-                    let _ = sender.send(WebDriverLoadStatus::Blocked);
+                    let _ = sender.send(servo::WebDriverLoadStatusMessage {
+                        webview_id: webview.id(),
+                        status: servo::WebDriverLoadStatus::Blocked,
+                    });
                 };
             }
 

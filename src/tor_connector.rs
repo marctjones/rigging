@@ -2,56 +2,30 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Tor connector via Corsair daemon
+//! In-process Tor connector backed by Arti.
 //!
-//! This connector communicates with the Corsair Tor daemon over a Unix
-//! domain socket using a simple binary IPC protocol (not SOCKS5).
-//!
-//! # Protocol
-//!
-//! 1. Client sends ConnectRequest (host, port) - bincode serialized, length-prefixed
-//! 2. Server responds with ConnectResponse (success/error)
-//! 3. If successful, bidirectional data relay begins
+//! Bootstrap and `connect` run inside Rigging. There is no Corsair daemon and
+//! no localhost SOCKS hop.
 
 use crate::types::TransportError;
+use arti_client::{TorClient, TorClientConfig};
 use futures::future::BoxFuture;
 use hyper::Uri;
-use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::UnixStream;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::OnceCell;
+use tor_rtcompat::PreferredRuntime;
 use tower_service::Service;
 
-/// Default path to the Corsair (Tor daemon) socket
-pub const DEFAULT_TOR_SOCKET: &str = "/tmp/servo-sockets/corsair.sock";
-
-/// Request to connect to a remote host through Tor
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConnectRequest {
-    /// Target hostname (can be .onion)
-    pub host: String,
-    /// Target port
-    pub port: u16,
-}
-
-/// Response to a connection request
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConnectResponse {
-    /// Whether the connection succeeded
-    pub success: bool,
-    /// Error message if failed
-    pub error: Option<String>,
-}
-
-/// A connection through the Tor network
+/// A connection through the Tor network.
 pub struct TorConnection {
-    stream: UnixStream,
+    stream: arti_client::DataStream,
 }
 
 impl TorConnection {
-    fn new(stream: UnixStream) -> Self {
+    fn new(stream: arti_client::DataStream) -> Self {
         Self { stream }
     }
 }
@@ -96,7 +70,7 @@ impl hyper::rt::Read for TorConnection {
                 let filled = read_buf.filled().len();
                 unsafe { buf.advance(filled) };
                 Poll::Ready(Ok(()))
-            }
+            },
             Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
             Poll::Pending => Poll::Pending,
         }
@@ -124,110 +98,58 @@ impl hyper::rt::Write for TorConnection {
     }
 }
 
-/// Tor connector that communicates with Corsair daemon via binary IPC
+/// Tor connector that dials through an in-process Arti client.
 #[derive(Clone)]
 pub struct TorConnector {
-    /// Path to the Corsair socket
-    socket_path: PathBuf,
+    client: Arc<OnceCell<Arc<TorClient<PreferredRuntime>>>>,
 }
 
 impl TorConnector {
-    /// Create a new Tor connector with default socket path
+    /// Create a Tor connector. The Arti client bootstraps on the first use.
     pub fn new() -> Self {
         Self {
-            socket_path: PathBuf::from(DEFAULT_TOR_SOCKET),
+            client: Arc::new(OnceCell::new()),
         }
     }
 
-    /// Create a Tor connector with custom socket path
-    pub fn with_socket<P: AsRef<Path>>(socket_path: P) -> Self {
-        Self {
-            socket_path: socket_path.as_ref().to_path_buf(),
-        }
+    /// Kept so existing callers that passed a Corsair socket path still compile.
+    /// The path is unused: Tor now runs inside this process.
+    pub fn with_socket<P: AsRef<std::path::Path>>(_socket_path: P) -> Self {
+        Self::new()
     }
 
-    /// Get the socket path
-    pub fn socket_path(&self) -> &Path {
-        &self.socket_path
+    /// Bootstrap Arti if needed.
+    pub async fn bootstrap(&self) -> Result<(), TransportError> {
+        self.client().await.map(|_| ())
     }
 
-    /// Check if the Tor daemon is available
+    async fn client(&self) -> Result<Arc<TorClient<PreferredRuntime>>, TransportError> {
+        let client = self
+            .client
+            .get_or_try_init(|| async {
+                let config = TorClientConfig::default();
+                TorClient::create_bootstrapped(config)
+                    .await
+                    .map_err(|error| TransportError::ConnectionFailed(error.to_string()))
+            })
+            .await?;
+        Ok(client.clone())
+    }
+
+    /// Whether Arti has already bootstrapped in this process.
     pub async fn is_available(&self) -> bool {
-        self.socket_path.exists()
+        self.client.get().is_some()
     }
 
-    /// Connect to a host through Tor
+    /// Connect to a host through Tor.
     pub async fn connect(&self, host: &str, port: u16) -> Result<TorConnection, TransportError> {
-        // Connect to Corsair daemon
-        let mut stream = UnixStream::connect(&self.socket_path)
+        let client = self.client().await?;
+        let stream = client
+            .connect((host, port))
             .await
-            .map_err(|_| TransportError::TorNotAvailable)?;
-
-        // Send connection request using binary protocol
-        self.send_connect_request(&mut stream, host, port).await?;
-
-        // Read response
-        let response = self.read_connect_response(&mut stream).await?;
-
-        if !response.success {
-            return Err(TransportError::ConnectionFailed(
-                response.error.unwrap_or_else(|| "Unknown error".to_string()),
-            ));
-        }
-
-        log::debug!("Tor connection established to {}:{}", host, port);
+            .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+        log::debug!("Tor connection established");
         Ok(TorConnection::new(stream))
-    }
-
-    /// Send a connection request to Corsair
-    async fn send_connect_request(
-        &self,
-        stream: &mut UnixStream,
-        host: &str,
-        port: u16,
-    ) -> Result<(), TransportError> {
-        let request = ConnectRequest {
-            host: host.to_string(),
-            port,
-        };
-
-        let data = bincode::serialize(&request)
-            .map_err(|e| TransportError::ConnectionFailed(format!("Serialize error: {}", e)))?;
-
-        let len = (data.len() as u32).to_be_bytes();
-
-        stream.write_all(&len).await
-            .map_err(|e| TransportError::Io(e))?;
-        stream.write_all(&data).await
-            .map_err(|e| TransportError::Io(e))?;
-        stream.flush().await
-            .map_err(|e| TransportError::Io(e))?;
-
-        Ok(())
-    }
-
-    /// Read a connection response from Corsair
-    async fn read_connect_response(
-        &self,
-        stream: &mut UnixStream,
-    ) -> Result<ConnectResponse, TransportError> {
-        let mut len_buf = [0u8; 4];
-        stream.read_exact(&mut len_buf).await
-            .map_err(|e| TransportError::Io(e))?;
-        let len = u32::from_be_bytes(len_buf) as usize;
-
-        if len > 1024 * 1024 {
-            return Err(TransportError::ConnectionFailed("Response too large".to_string()));
-        }
-
-        let mut data = vec![0u8; len];
-        stream.read_exact(&mut data).await
-            .map_err(|e| TransportError::Io(e))?;
-
-        let response: ConnectResponse = bincode::deserialize(&data)
-            .map_err(|e| TransportError::ConnectionFailed(format!("Deserialize error: {}", e)))?;
-
-        Ok(response)
     }
 }
 
@@ -247,22 +169,70 @@ impl Service<Uri> for TorConnector {
     }
 
     fn call(&mut self, uri: Uri) -> Self::Future {
-        let socket_path = self.socket_path.clone();
+        let connector = self.clone();
         Box::pin(async move {
-            let host = uri.host().ok_or_else(|| {
-                TransportError::InvalidUrl("No host in URI".to_string())
-            })?;
+            let host = uri
+                .host()
+                .ok_or_else(|| TransportError::InvalidUrl("No host in URI".to_string()))?;
 
-            let port = uri.port_u16().unwrap_or_else(|| {
-                match uri.scheme_str() {
-                    Some("https") => 443,
-                    Some("http") => 80,
-                    _ => 80,
-                }
+            let port = uri.port_u16().unwrap_or_else(|| match uri.scheme_str() {
+                Some("https") => 443,
+                Some("http") => 80,
+                _ => 80,
             });
 
-            let connector = TorConnector { socket_path };
             connector.connect(host, port).await
+        })
+    }
+}
+
+/// Register this connector's Arti client as Servo's Tor dialer.
+#[cfg(feature = "servo")]
+pub fn install_servo_dialer() -> Result<(), TransportError> {
+    let connector = TorConnector::new();
+    servo::net::tor_connector::install_tor_dialer(Arc::new(ServoArtiDialer { connector }))
+        .map_err(|_| TransportError::ConnectionFailed("Tor dialer already installed".into()))
+}
+
+#[cfg(feature = "servo")]
+struct ServoArtiDialer {
+    connector: TorConnector,
+}
+
+#[cfg(feature = "servo")]
+impl servo::net::tor_connector::TorDialer for ServoArtiDialer {
+    fn bootstrap(
+        &self,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        Box::pin(async move {
+            self.connector
+                .bootstrap()
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn connect(
+        &self,
+        host: String,
+        port: u16,
+    ) -> Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = std::io::Result<
+                        Box<dyn servo::net::tor_connector::TorByteStream>,
+                    >,
+                > + Send
+                + '_,
+        >,
+    > {
+        Box::pin(async move {
+            let connection = self
+                .connector
+                .connect(&host, port)
+                .await
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            Ok(Box::new(connection) as Box<dyn servo::net::tor_connector::TorByteStream>)
         })
     }
 }

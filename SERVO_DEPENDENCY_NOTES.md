@@ -1,22 +1,20 @@
 # Servo Dependency Integration Notes
 
-**Last updated:** 25 Dec 2026 (America/New_York)
+**Last updated:** 26 Dec 2026 (America/New_York)
 
 ## Current pin
 
-The Servo fork integration branch is **`marctjones/servo` `develop` at `4b87d3a`** (Servo 0.9.0).
+The Servo fork integration branch is **`marctjones/servo` `develop` at `746cc4e`** (Servo 0.9.0, plus the Webrender `derive_more` patch and the in-process Tor dialer).
 
-**Current Rigging does not yet build that tree.**
-
-`Cargo.toml` still uses path dependencies on a local checkout:
+`cargo check --features servo,tor` succeeds against that pin. Painted page content and a live Arti bootstrap are not confirmed by that check.
 
 ```toml
-libservo = { path = "/home/marc/servo/components/servo", optional = true }
-net = { path = "/home/marc/servo/components/net", optional = true }
-webdriver_server = { path = "/home/marc/servo/components/webdriver_server", optional = true }
+servo = { git = "https://github.com/marctjones/servo.git", rev = "746cc4e3cb914837fde2c786bf37e428de8ef327", features = ["bundled"], optional = true }
 ```
 
-On `develop` `4b87d3a` the embed crate is named `servo`, `ServoBuilder` has no `with_connector`, and Tor on that tree is SOCKS5 over localhost TCP. Rigging headed embed still calls `with_connector` and still expects `libservo`.
+Workspace `[patch]` entries on the Servo fork do not apply when Rigging is the root package. Rigging therefore also patches `webrender` to the vendored crate in that same Servo revision.
+
+On this pin the embed crate is named `servo`. `ServoBuilder` has no `with_connector`. Loads carry `RequestTransport`. Tor uses the dialer Rigging installs, backed by Arti. If no dialer is installed, Servo still falls back to SOCKS5 on localhost.
 
 Do not treat the old `transport-layer` branch, fork `main` from Nov 2025, `c0583492d60`, or `/home/marc/servo` as the current integration pin.
 

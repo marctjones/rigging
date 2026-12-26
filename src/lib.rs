@@ -16,7 +16,7 @@
 //! - **TCP** - Standard TCP/IP connections
 //! - **Unix Domain Sockets** - Local IPC on Unix systems
 //! - **Named Pipes** - Local IPC on Windows
-//! - **Tor** - Anonymous connections via Corsair daemon
+//! - **Tor** - Anonymous connections via in-process Arti
 //!
 //! ## Transport URL Syntax
 //!
@@ -70,7 +70,7 @@
 //!
 //! - `unix` - Unix Domain Socket support (default)
 //! - `tcp` - TCP transport support (default)
-//! - `tor` - Tor transport via Corsair daemon
+//! - `tor` - Tor transport via in-process Arti
 //! - `named-pipe` - Windows Named Pipe support
 //! - `servo` - Enable embedded Servo browser engine
 

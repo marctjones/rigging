@@ -78,11 +78,13 @@ impl ServoShellWindow {
         &self,
         state: Rc<RunningAppState>,
         url: Url,
+        transport: servo::RequestTransport,
+        unix_socket_path: Option<String>,
     ) -> WebView {
         eprintln!("[WINDOW] ========== create_and_activate_toplevel_webview ==========");
         eprintln!("[WINDOW] URL: {}", url);
         info!("🌐 Creating and activating webview for URL: {}", url);
-        let webview = self.create_toplevel_webview(state, url.clone());
+        let webview = self.create_toplevel_webview(state, url.clone(), transport, unix_socket_path);
         eprintln!("[WINDOW] Webview created");
         self.activate_webview(webview.id());
         eprintln!("[WINDOW] ✓ Webview activated");
@@ -90,11 +92,18 @@ impl ServoShellWindow {
         webview
     }
 
-    pub(crate) fn create_toplevel_webview(&self, state: Rc<RunningAppState>, url: Url) -> WebView {
+    pub(crate) fn create_toplevel_webview(
+        &self,
+        state: Rc<RunningAppState>,
+        url: Url,
+        transport: servo::RequestTransport,
+        unix_socket_path: Option<String>,
+    ) -> WebView {
         eprintln!("[WINDOW] Building webview for URL: {}", url);
         debug!("   Building webview...");
         let webview = WebViewBuilder::new(state.servo(), self.platform_window.rendering_context())
             .url(url.clone())
+            .transport(transport, unix_socket_path)
             .hidpi_scale_factor(self.platform_window.hidpi_scale_factor())
             .delegate(state.clone())
             .build();
@@ -384,8 +393,7 @@ pub(crate) trait PlatformWindow {
     fn show_bluetooth_device_dialog(
         &self,
         _: WebViewId,
-        _devices: Vec<String>,
-        _: GenericSender<Option<String>>,
+        _: servo::BluetoothDeviceSelectionRequest,
     ) {
     }
     fn show_permission_dialog(&self, _: WebViewId, _: PermissionRequest) {}

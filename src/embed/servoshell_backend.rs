@@ -14,7 +14,12 @@ use crate::servoshell::desktop::app::App;
 use crate::servoshell::desktop::event_loop::ServoShellEventLoop;
 use crate::servoshell::stubs::ServoShellPreferences;
 use euclid::Size2D;
-use log::{debug, info};
+use log::{debug, info, warn};
+
+#[cfg(feature = "tor")]
+fn warn_tor_dialer(error: &crate::types::TransportError) {
+    warn!("Could not install the in-process Tor dialer: {error}");
+}
 use servo::{Opts, Preferences, ServoUrl};
 
 /// Run the browser using direct servoshell embedding
@@ -62,6 +67,11 @@ pub fn run_browser(
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .ok(); // Ignore error if already installed
+
+    #[cfg(feature = "tor")]
+    if let Err(error) = crate::tor_connector::install_servo_dialer() {
+        warn_tor_dialer(&error);
+    }
 
     // Create Servo opts
     let opts = Opts::default();
