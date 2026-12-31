@@ -1,343 +1,87 @@
 # Rigging Implementation Plan
 
-## Overview
+Updated 31 Dec 2026, America/New_York.
 
-Rigging's distinct feature is **embedded extended transports** and the **extended URL path specification**. Embedding hosts those transports for Harbor and Compass.
+Rigging's distinct feature is embedded extended transports and the extended URL form. Harbor and Compass depend on Rigging. Rigging depends on the Servo fork. Rigging owns the parser, policy, HTTP, TLS, file reads, and every egress. Servo asks Rigging for each resource.
 
-- **servoshell** = Servo's reference shell (browser UI + embedding code)
-- **Rigging** = library for extended transports, extended URL paths, and an embed host (no browser chrome)
-- **Harbor** = local apps on Rigging; must be able to deny TCP, UDP, and IP
-- **Compass** = privacy browser on Rigging; user can turn individual transports hard off
-- **Corsair** = interim Tor process until Arti can be embedded safely in Rigging
+## Current pins
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    APPLICATIONS                                  │
-├─────────────────────────────┬───────────────────────────────────┤
-│         HARBOR              │           COMPASS                  │
-│  - No browser chrome        │  - Full browser chrome             │
-│  - Backend management       │  - Per-transport hard off          │
-│  - Deny TCP, UDP, and IP    │  - TCP / Tor / other transports    │
-└─────────────────────────────┴───────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    RIGGING (this repo)                           │
-│  - Extended URL paths (http::unix///..., http::tor//..., ...)     │
-│  - Connectors (Unix, TCP, Tor)                                   │
-│  - Embed host: BrowserBuilder / BrowserConfig / BrowserEvent     │
-│  - Transport policy (deny / hard off)                            │
-│  - NO browser chrome                                             │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    SERVO                                         │
-│  - WebRender, Stylo, Layout, Script, etc.                       │
-│  - Integration pin: marctjones/servo develop @ 5d6e64e           │
-│  - Rigging builds that tree with features servo,tor              │
-└─────────────────────────────────────────────────────────────────┘
-```
+| Tree | Commit |
+| --- | --- |
+| Rigging `main` | `700dff8` |
+| Servo fork `develop` | `acbcc0c3` |
+| Compass `main` | `840cb1f`, still pins Rigging `ee880af` |
+| Harbor `main` | `acff58c`, still pins Rigging `87c5679` |
 
-The crate exports `TransportUrl`, `Transport`, `UnixConnector`, and `rigging::embed::{BrowserBuilder, BrowserConfig, BrowserEvent}`. `TcpConnector` and `TorConnector` live in their modules. Connectors implement `tower_service::Service<Uri>`. Servo 0.9.0 already exports `servo::WebView`; Rigging's public embed entry is `BrowserBuilder`.
+`rigging-contract` holds `ParsedUrl`, `DataRequest`, `DataResponse`, `Network`, and `Peer`. The fork depends on that crate. Cargo git-depends on `marctjones/servo` `acbcc0c3`. There is no `/home/marc/servo` path and no patch script.
 
-## Current Status
+## Architecture review, 31 Dec 2026
 
-**Phase 1 (Transport Layer): complete for TCP, Unix, and Tor connector code**
+Keep the request-hook split. A Servo embedder intercept is not enough, because Servo would still fetch when the embedder does not take the request. The fork asks Rigging, and Rigging controls the bytes.
 
-- Transport-aware URL parsing works
-- TCP, Unix, and Tor connectors exist as Hyper services
-- Named pipes, SSH, and QUIC are not implemented
-- `tor` and `named-pipe` Cargo features have empty dependency lists (`tor` still gates the module)
+Do not pull Fetch out of Servo. Servo keeps CORS, the cookie jar, and redirect following. Each redirect is a new Rigging request.
 
-**Phase 2 (Servo Embedding): largely implemented, not finished as a product dependency**
+Do not keep these leftovers:
 
-Done:
+- Copied servoshell under `src/servoshell/`. Host `servo::WebView`. Issue #25.
+- Hand-written HTTP/1.1 in `src/http_exchange.rs`, with no HTTP/2. Speak HTTP with a library on the stream Rigging opened. Issue #26.
+- Connector modules and `src/transport_url.rs`. Issue #27.
+- Fork `components/net/transport_url.rs`, which splits Unix paths, rewrites localhost, and downgrades HTTPS. Issue #28.
+- Cookie jar and HTTP cache keyed only by origin. Partition both by egress. Issue #29.
 
-- Servoshell core copied under `src/servoshell/` with chrome stripped
-- Headed window, X11 backend force on Linux, event loop
-- Servo resources init and continuous rendering loop (`6121666`, 2026-05-13)
-- `ServoBuilder::with_connector()` patches in `patches/` for the tree this crate last built
-- Public API: `BrowserBuilder`, `BrowserConfig`, `BrowserEvent`
-- Harbor compiles against Rigging with the `servo` feature and opens a window
+`BrowserBuilder` stays the public embed entry. Rigging does not publish a second WebView product.
 
-Not done, or only partly true:
+## What already works
 
-- Embedding injects **`UnixConnector` only**. `TcpConnector` and `TorConnector` are not selected from `BrowserConfig`
-- `BrowserConfig::unix_only()` stores `allowed_transports`, but the Servo backend never reads that field or `connector_config`
-- Harbor deny of TCP, UDP, and IP is not enforced. A Unix connector default is not that deny
-- Compass per-transport hard off is not implemented in the embed path
-- Servo pin is `marctjones/servo` `develop` at `5d6e64e`. `cargo check --features servo,tor` succeeds
-- Rigging `TorConnector` bootstraps Arti in-process. Page loads go through Rigging's network, not Servo's own HTTP client
-- `BrowserConfig::unix_only()` installs Harbor policy. Compass defaults leave TCP, UDP, and WebRTC off
-- `tests/page_loads.sh` checks painted Compass and Harbor loads
-- `tests/transport_loads.sh` checks a TCP-on clearnet load, the same load with TCP and Tor off, and the same load over Tor with TCP off
-- Named pipes, WebSockets, UDP, and chains fail closed
-- `egui-winit` is still a Servo-feature dependency even though Rigging strips egui chrome
+- Parser, default map, host rules, and honest peer fields
+- Compass defaults: TCP off, ordinary HTTP and HTTPS over Tor, sticky host on
+- Harbor policy: Unix or pipe only. Public URLs fail
+- File, Unix, pipe, TCP, and in-process Arti egress
+- Directory listing through the embedder
+- UDP and WebRTC stay closed while policy leaves them off
+- Headed loads paint. `tests/page_loads.sh` covers a Compass Tor load and a Harbor Unix load
+- The headed host reports the egress actually used
+- Named pipes load when pipe egress is on. Compass defaults leave pipe off
 
-**GUI status:** Compass default `https://example.com/` paints over Tor with TCP unused. Harbor policy paints `http::unix///tmp/app.sock/`.
+## Still open
 
-**Current priority:** loads go through the embedder network on `5d6e64e`. WebSockets stay fail-closed until a stream can be returned. The fork no longer compiles leftover dial modules. Do not start Harbor or Compass product work from this crate.
+- [ ] Host Servo through `WebView` and delete `src/servoshell/` (#25)
+- [ ] Replace the hand-written HTTP client. Keep TLS on the Rigging stream. Add HTTP/2 (#26)
+- [ ] Carry POST and other methods on a live page if that check is not already recorded (#19)
+- [ ] Return a WebSocket stream. Opens still fail closed
+- [ ] Delete connector modules, `composed.rs`, and `TransportUrl` (#27, #13, #2)
+- [ ] Delete the fork `TransportUrl` parser (#28, #12)
+- [ ] Partition cookies and the HTTP cache by egress (#29)
+- [ ] Close the carrier-URL and hostless-origin leak if it is still present (#20)
+- [ ] SSH, SOCKS, and controller-defined chains (#14)
+- [ ] Keep `develop` mergeable with a chosen upstream revision. Do not reapply patches (#7)
 
----
+UDP carriage can wait while UDP stays off. A transport that is off stays off.
 
-## Phase 1: Transport Layer ✓ COMPLETE (TCP / Unix / Tor)
+## Public API to teach
 
-### 1.1 Basic Types ✓
-
-- [x] `Transport` enum
-- [x] `TransportChain` struct
-- [x] `TransportError` error types
-
-### 1.2 URL Parsing ✓
-
-- [x] `TransportUrl` struct
-- [x] Parse transport from URL scheme
-- [x] Extract socket path for Unix/Pipe
-- [x] Standard URL component extraction
-
-### 1.3 Connectors
-
-- [x] TCP connector (`TcpConnector`)
-- [x] Unix socket connector (`UnixConnector`, including dynamic socket path)
-- [x] Tor connector via Corsair binary IPC (`TorConnector`)
-- [x] `ComposedConnector` routing helper
-- [ ] Named pipe connector (`Transport::NamedPipe` returns not available)
-- [ ] Unit tests for TCP and Tor connectors (Unix, URL, and composed tests exist)
-- [ ] Align `ComposedConfig` Tor socket default with `TorConnector` (`/tmp/servo-sockets/corsair.sock`)
-
----
-
-## Phase 2: Embed host for extended transports
-
-The copy-and-strip work is done. Remaining Phase 2 work is transport hosting, policy enforcement, and a Servo pin Rigging can build.
-
-### 2.1 Set Up Directory Structure ✓
-
-- [x] Create `src/servoshell/` directory
-- [x] Create `src/servoshell/desktop/` subdirectory
-- [x] Set up module declarations
-
-### 2.2 Copy Core Files ✓
-
-- [x] Copy core servoshell embedding files
-- [x] Fix imports and module paths
-- [x] Compile with the `servo` feature (against the local Servo path)
-
-### 2.3 Extract Core from headed_window.rs ✓
-
-- [x] Minimal headed window without servoshell chrome
-- [x] Force X11 backend on Linux for GNOME Wayland
-- [x] Event handling, resize, close
-- [x] Resource init and continuous repaint loop (2026-05-13)
-- [ ] Confirm page content paints in the window
-
-### 2.4 Connector and policy wiring
-
-Connectors implement `Service<Uri>`. Policy is a separate requirement from connector injection.
-
-- [x] `UnixConnector`
-- [x] `TcpConnector`
-- [x] `TorConnector`
-- [ ] Choose connector from config instead of always injecting `UnixConnector` in `servoshell/desktop/app.rs`
-- [ ] Enforce Harbor deny of TCP, UDP, and IP (today `unix_only()` only stores `Transport::Unix`, and the backend ignores it)
-- [ ] Give Compass a way to turn individual transports hard off, including non-HTTP UDP/IP paths
-- [ ] Use `connector_config` (Corsair socket, socket dir) when building the connector
-- [ ] Export `TcpConnector` and `TorConnector` from `lib.rs` if hosts need crate-root names (today only `UnixConnector` is re-exported; the modules are public)
-
-### 2.5 Wire transports into Servo initialization
-
-- [x] `desktop/app.rs` calls `ServoBuilder::with_connector` when `use_custom_connector` is set (tree this crate last built)
-- [ ] Pass Compass TCP/Tor connectors through a hook the pinned Servo tree actually has
-- [ ] Stop assuming every embed is a Unix app
-- [ ] Fail closed when a denied or hard-off transport is requested
-
-### 2.6 Servo pin and net integration
-
-- [x] Patch files in `patches/`, including `0009-connector-injection.patch`
-- [x] `apply-patches.sh`
-- [ ] Build against fork `develop` at `4b87d3a`, or record a newer `develop` SHA if that branch moves
-- [ ] Replace `/home/marc/servo` `libservo` path dependencies with the `servo` crate name `develop` uses
-- [ ] Replace `with_connector` with a hook that exists on the pin, or add the smallest net change on `develop`
-- [ ] Unify Tor: Rigging/Corsair Unix IPC versus `develop` SOCKS5 on localhost TCP. Harbor deny and Compass TCP hard-off cannot ignore that choice
-- [ ] Keep Corsair only until Arti can be embedded safely in Rigging
-- [ ] Automated check that the chosen Servo pin still compiles (issue #7)
-- [ ] `0004-http-loader.patch` remains optional/deferred
-
-### 2.7 Public API
-
-Shipped API (document this):
-
-```rust
-pub use embed::{BrowserBuilder, BrowserConfig, BrowserEvent, EmbedError, is_browser_available};
-pub use unix_connector::UnixConnector;
-pub use transport_url::TransportUrl;
-pub use types::{Transport, TransportChain, TransportError};
-```
-
-- [x] `BrowserConfig`, `BrowserBuilder`, `BrowserEvent`
-- [x] Hide servoshell types from the documented embed entry points
-- [x] Design docs describe the exported embed API (`BrowserBuilder`)
-- [ ] Event callback is accepted by `BrowserBuilder` but the Servo backend does not emit navigation/title events beyond init/window/close
-- [ ] `BrowserConfig` policy fields that Harbor and Compass need for deny / hard off, including UDP and IP
-
-### 2.8 Testing
-
-- [x] Unit tests for transport URL parsing
-- [x] Unit tests for Unix connector and composed connector
-- [x] Unit tests for embed config/builder/events
-- [ ] Unit tests for TCP and Tor connectors
-- [ ] Test that Harbor deny blocks TCP, UDP, and IP
-- [ ] Test that Compass hard-off does not fall back to a disabled transport
-- [ ] Test that TCP embedding allows normal browsing when TCP is on
-- [ ] Integration test: headed window paints HTML
-- [ ] Integration test: Harbor Flask page over UDS renders
-
----
-
-## Phase 3: Windows Support
-
-Not started.
-
-### 3.1 Named Pipe Connector
-
-- [ ] Implement `PipeConnector` for Windows
-- [ ] Support `http::pipe//pipename/` URLs
-- [ ] Named pipes count as Harbor-allowed transports (not TCP, UDP, or IP)
-- [ ] Test on Windows
-
-### 3.2 Platform Abstraction
-
-- [ ] Ensure embed API works on Windows
-- [ ] Cross-platform CI
-
----
-
-## Phase 4: Advanced Features
-
-Not started.
-
-### 4.1 Connection Management
-
-- [ ] Optional connection pooling
-- [ ] Health checking
-- [ ] Automatic reconnection
-
-### 4.2 Observability
-
-- [ ] Tracing integration
-- [ ] Metrics collection
-- [ ] Replace leftover `eprintln` debug traces from the GUI bring-up with normal logging
-
-### 4.3 Tor process lifetime
-
-- [ ] Keep Corsair as the interim Tor process
-- [ ] Embed Arti in Rigging when that can be done safely
-- [ ] Drop the separate Corsair process if Arti is in-process
-
----
+`BrowserBuilder`, `BrowserConfig`, `BrowserEvent`, and the contract types `ParsedUrl`, `Transport` only where the crate still exports them. Do not teach `UnixConnector` or `TransportUrl` as the product API once #27 lands. Until then, the load path already uses `ParsedUrl`.
 
 ## Milestones
 
-### v0.1.0 - Transport Layer ✓ COMPLETE
+- URL contract and policy. Parser and policy landed. Remaining leak is #20 if accessors still expose the carrier.
+- Rigging is a standalone dependency. Done. Compass and Harbor already git-depend on Rigging. #17 can close.
+- Servo request hook. The hook is installed. Remaining: delete `TransportUrl` (#28) and finish host cleanup.
+- Rigging network stack. Rigging owns fetch, TLS, and file reads. Remaining: library HTTP client (#26), WebSockets, connector deletion (#27).
+- Local egress. File, Unix, and pipe exist. Windows named-pipe product work can stay on #5 until Harbor needs it.
+- Tor plugin. Arti is in process. Corsair is not on the load path.
+- Hard-off transports. Unloaded transports stay unloaded. Remaining: egress-partitioned cookies and cache (#29). UDP stays fail-closed while off (#21).
+- Painted page loads. Painted Compass and Harbor loads have been checked. Remaining host work is #25.
+- Later egress chains. Not started.
+- Servo fork sync. Pin one tested `develop` commit after each sync.
 
-- [x] Transport-aware URL parsing
-- [x] TCP, Unix, and Tor connectors
-- [x] Tor connector talks Corsair IPC
+## Checks
 
-Crate version is already `0.2.0`.
-
-### v0.2.0 - Embed host [IN PROGRESS]
-
-- [x] Fork servoshell core into Rigging
-- [x] Strip browser chrome
-- [x] Connector injection into the Servo tree this crate last built (`with_connector`)
-- [x] Patch set for that tree exists
-- [x] Public embed API (`BrowserBuilder`)
-- [x] Harbor can launch the embed API
-- [x] Portable Servo dependency on the fork integration branch (`develop` `5d6e64e`)
-- [x] TCP embedding for Compass when TCP is on
-- [x] Tor embedding for Compass
-- [x] Harbor can deny TCP, UDP, and IP
-- [x] Compass can turn individual transports hard off
-- [x] Headed rendering of fetched HTML confirmed
-
-### v0.3.0 - Windows Support
-
-- [ ] Named pipe connector
-- [ ] Cross-platform embed API
-
-### v1.0.0 - Stable Release
-
-- [ ] Full documentation matching the real API
-- [ ] Comprehensive tests
-- [ ] API stability guarantee for the exported embed and transport types
-- [ ] Arti embed decision recorded; Corsair removed if Arti is in-process
-
----
-
-## Key Files
-
-### In this repo
-
-- `src/embed/` - public embed API and Servo backend
-- `src/servoshell/` - internal window and event-loop hosting
-- `rigging-contract/` - parser, request types, and `Network`
-- `src/network.rs`, `src/policy.rs`, `src/http_exchange.rs`, `src/dns_tcp.rs`
-- `src/unix_connector.rs`, `src/tcp_connector.rs`, `src/tor_connector.rs`, `src/composed.rs`
-- `src/transport_url.rs`, `src/types.rs`
-
-### Servo
-
-- Integration branch: `marctjones/servo` `develop` at `5d6e64e`
-- `components/net/` - request hook into Rigging
-- `components/servo/` - crate name `servo` on that tree, with `WebView` / `WebViewBuilder`
-- `ports/servoshell/` - original shell the internal host was copied from
-
-`Cargo.toml` git-depends on that Servo revision. There is no `/home/marc/servo` path dependency.
-
----
-
-## Dependencies
-
-### Transport Layer
-
-| Crate | Version | Purpose |
-|-------|---------|---------|
-| tokio | 1.x | Async runtime |
-| url | 2.x | URL parsing |
-| thiserror | 1.x | Error handling |
-| hyper / tower-service | 1.x / 0.3 | Connector services |
-| bincode | 1.x | Corsair IPC (interim) |
-
-### Servo Embedding (`servo` feature)
-
-| Crate | Purpose |
-|-------|---------|
-| servo | git dependency on `marctjones/servo` `develop` `5d6e64e` |
-| winit | Window management |
-| surfman | GPU surface |
-| euclid | Geometry |
-| raw-window-handle | Window handles |
-
-The `webview` feature (wry/tao) remains optional and is documented as not recommended. It cannot load transport URLs.
-
----
-
-## Open Questions
-
-1. The fork at `5d6e64e` asks the embedder for HTTP, file, and WebSocket opens. WebSockets stay fail-closed until a stream can be returned. The fork no longer compiles leftover dial modules.
-2. Tor is in-process Arti. Corsair is not on the load path.
-3. Loopback TCP still counts as TCP for Compass hard-off. Compass defaults leave TCP off.
-4. Named pipes stay fail closed until a pipe plugin exists. The Unix proof does not need them.
-5. Arti is already in-process. Corsair stays a separate repository until Marc decides.
-
-## Related docs
-
-- `DESIGN.md`, `README.md`, `AGENTS.md`, `PHASE2_PROGRESS.md`, `SERVO_DEPENDENCY_NOTES.md`, and `BUILD_INSTRUCTIONS.md` describe extended transports, the exported API, Harbor deny, Compass hard-off, and the Servo pin. Some older notes still name earlier trees.
-- `CLAUDE.md`, `.cursorrules`, `GEMINI.md`, and `.github/copilot-instructions.md` are symlinks to `AGENTS.md`
-- Session notes in `SESSION_SUMMARY.md` and `docs/CONNECTOR_INTEGRATION_STATUS.md` record connector bring-up on the last-built Servo tree
+- Compass default: `https://example.com/` paints, TCP plugin unused, egress Tor
+- Harbor: `http::unix///tmp/app.sock/` paints, public URL refused
+- TCP off does not fall back from a failed Tor or Unix load
+- After the HTTP client change, a page that needs HTTP/2 or POST still goes through Rigging
 
 ## Contributing
 
-See AGENTS.md for AI assistant guidelines and coding standards.
+See AGENTS.md. Land finished work on `main`. Do not open a pull request. Servo fork work lands on `develop`. Upstream `servo/servo` stays read-only.
