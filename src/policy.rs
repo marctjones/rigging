@@ -24,13 +24,13 @@ pub struct Policy {
 
 impl Policy {
     /// Compass defaults: TCP, UDP, and WebRTC off. Tor, file, and Unix on.
-    /// Pipe stays off until the pipe egress can open a connection.
+    /// Pipe stays off until the user turns it on.
     pub fn compass_default() -> Self {
         Self::compass()
     }
 
     /// Compass defaults: TCP, UDP, and WebRTC off. Tor, file, and Unix on.
-    /// Pipe stays off until the pipe egress can open a connection.
+    /// Pipe stays off until the user turns it on.
     pub fn compass() -> Self {
         Self {
             file: true,
@@ -45,18 +45,18 @@ impl Policy {
         }
     }
 
-    /// Harbor defaults: local Unix only. Pipe stays off until that egress exists.
+    /// Harbor defaults: local Unix and named pipes. TCP, UDP, and IP stay off.
     pub fn harbor_local() -> Self {
         Self::harbor()
     }
 
-    /// Harbor defaults: local Unix only. Pipe stays off until that egress exists.
+    /// Harbor defaults: local Unix and named pipes. TCP, UDP, and IP stay off.
     pub fn harbor() -> Self {
         Self {
             file: false,
             tor: false,
             unix: true,
-            pipe: false,
+            pipe: true,
             tcp: false,
             udp: false,
             webrtc: false,
@@ -68,8 +68,8 @@ impl Policy {
     /// Build a policy from the embedder's transport list.
     ///
     /// `None` keeps Compass defaults. A list loads only the named transports.
-    /// File stays on when the list includes TCP or Tor. Pipe stays off until
-    /// the pipe egress can open a connection.
+    /// File stays on when the list includes TCP or Tor. Pipe follows the list.
+    /// UDP and WebRTC stay off unless a later policy turns them on.
     pub fn from_allowed_transports(allowed: Option<&[crate::Transport]>) -> Self {
         let Some(list) = allowed else {
             return Self::compass();
@@ -81,7 +81,7 @@ impl Policy {
             file,
             tor: list.contains(&crate::Transport::Tor),
             unix: list.contains(&crate::Transport::Unix),
-            pipe: false,
+            pipe: list.contains(&crate::Transport::NamedPipe),
             tcp: list.contains(&crate::Transport::Tcp),
             udp: false,
             webrtc: false,
@@ -267,10 +267,18 @@ mod tests {
     }
 
     #[test]
-    fn pipe_is_not_loaded_before_the_egress_exists() {
+    fn compass_leaves_pipe_off_and_harbor_loads_pipe() {
         assert!(!Policy::compass().pipe);
-        assert!(!Policy::harbor().pipe);
-        assert!(select_egress(&parse("http::pipe///myapp/api"), &Policy::compass()).is_err());
+        assert!(Policy::harbor().pipe);
+        assert!(select_egress(&parse("http::pipe///tmp/myapp/api"), &Policy::compass()).is_err());
+        assert_eq!(
+            select_egress(&parse("http::pipe///tmp/myapp/api"), &Policy::harbor()).unwrap(),
+            "pipe"
+        );
+        let pipe_only = Policy::from_allowed_transports(Some(&[crate::Transport::NamedPipe]));
+        assert!(pipe_only.pipe);
+        assert!(!pipe_only.tcp);
+        assert!(!pipe_only.udp);
     }
 
     #[test]

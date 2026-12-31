@@ -14,7 +14,10 @@ mod peer;
 mod request;
 
 pub use error::NetError;
-pub use network::Network;
+pub use network::{Network, NetworkFuture};
 pub use parsed_url::ParsedUrl;
 pub use peer::Peer;
-pub use request::{DataRequest, DataResponse, FileBody, WebSocket};
+pub use request::{
+    DataRequest, DataResponse, DirectoryEntry, DirectoryListing, FileBody, UdpBind, UdpBindRequest,
+    WebSocket,
+};

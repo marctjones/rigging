@@ -76,13 +76,16 @@
 
 // Transport layer modules
 pub mod dns_tcp;
+pub mod dns_udp;
 pub mod http_exchange;
 pub mod network;
 pub mod parsed_url;
 pub mod peer;
+pub mod pipe;
 pub mod policy;
 pub mod transport_url;
 pub mod types;
+pub mod udp;
 
 #[cfg(feature = "unix")]
 pub mod unix_connector;
@@ -109,7 +112,8 @@ pub mod servoshell;
 pub use network::{egress_counts, reset_egress_counts, EgressCounts, RiggingNetwork};
 pub use policy::{select_egress, Policy};
 pub use rigging_contract::{
-    DataRequest, DataResponse, FileBody, NetError, Network, ParsedUrl, Peer, WebSocket,
+    DataRequest, DataResponse, DirectoryEntry, DirectoryListing, FileBody, NetError, Network,
+    NetworkFuture, ParsedUrl, Peer, UdpBind, UdpBindRequest, WebSocket,
 };
 pub use transport_url::TransportUrl;
 pub use types::{Transport, TransportChain, TransportError};

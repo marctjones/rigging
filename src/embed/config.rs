@@ -202,10 +202,11 @@ impl BrowserConfig {
         self
     }
 
-    /// Restrict to Unix sockets only (Servo backend only)
+    /// Restrict to Harbor's local transports: Unix sockets and named pipes.
+    /// TCP, UDP, Tor, and file stay off.
     #[cfg(feature = "servo")]
     pub fn unix_only(mut self) -> Self {
-        self.allowed_transports = Some(vec![Transport::Unix]);
+        self.allowed_transports = Some(vec![Transport::Unix, Transport::NamedPipe]);
         self
     }
 

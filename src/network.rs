@@ -13,16 +13,23 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 
 use crate::dns_tcp;
+use crate::dns_udp;
 use crate::http_exchange::{exchange, HttpResponse};
+use crate::pipe;
 use crate::policy::{select_egress, Policy};
 use crate::types::TransportError;
-use crate::{DataRequest, DataResponse, FileBody, NetError, Network, ParsedUrl, Peer, WebSocket};
-use futures::future::BoxFuture;
+use crate::udp;
+use crate::{
+    DataRequest, DataResponse, DirectoryEntry, DirectoryListing, FileBody, NetError, Network,
+    NetworkFuture, ParsedUrl, Peer, UdpBind, UdpBindRequest, WebSocket,
+};
 
 static TCP_FETCHES: AtomicUsize = AtomicUsize::new(0);
 static TOR_FETCHES: AtomicUsize = AtomicUsize::new(0);
 static UNIX_FETCHES: AtomicUsize = AtomicUsize::new(0);
+static PIPE_FETCHES: AtomicUsize = AtomicUsize::new(0);
 static FILE_READS: AtomicUsize = AtomicUsize::new(0);
+static UDP_BINDS: AtomicUsize = AtomicUsize::new(0);
 
 /// How many fetches each egress has completed in this process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +37,9 @@ pub struct EgressCounts {
     pub tcp: usize,
     pub tor: usize,
     pub unix: usize,
+    pub pipe: usize,
     pub file: usize,
+    pub udp: usize,
 }
 
 /// Clear the fetch counts. A live TCP switch uses this before the next load.
@@ -38,7 +47,9 @@ pub fn reset_egress_counts() {
     TCP_FETCHES.store(0, Ordering::SeqCst);
     TOR_FETCHES.store(0, Ordering::SeqCst);
     UNIX_FETCHES.store(0, Ordering::SeqCst);
+    PIPE_FETCHES.store(0, Ordering::SeqCst);
     FILE_READS.store(0, Ordering::SeqCst);
+    UDP_BINDS.store(0, Ordering::SeqCst);
 }
 
 /// Return the fetch counts recorded since the last reset.
@@ -47,7 +58,9 @@ pub fn egress_counts() -> EgressCounts {
         tcp: TCP_FETCHES.load(Ordering::SeqCst),
         tor: TOR_FETCHES.load(Ordering::SeqCst),
         unix: UNIX_FETCHES.load(Ordering::SeqCst),
+        pipe: PIPE_FETCHES.load(Ordering::SeqCst),
         file: FILE_READS.load(Ordering::SeqCst),
+        udp: UDP_BINDS.load(Ordering::SeqCst),
     }
 }
 
@@ -56,6 +69,7 @@ fn record_egress(egress: &str) {
         "tcp" => &TCP_FETCHES,
         "tor" => &TOR_FETCHES,
         "unix" => &UNIX_FETCHES,
+        "pipe" => &PIPE_FETCHES,
         "file" => &FILE_READS,
         _ => return,
     };
@@ -95,22 +109,24 @@ impl RiggingNetwork {
     }
 
     pub async fn fetch(&self, request: DataRequest) -> Result<DataResponse, TransportError> {
-        let url = ParsedUrl::parse(&request.url)?;
+        // Every egress receives the whole parsed URL the engine already parsed.
+        let url = if request.parsed_url.scheme.is_empty() {
+            ParsedUrl::parse(&request.url)?
+        } else {
+            request.parsed_url.clone()
+        };
         if is_about_blank(&request.url, &url) {
             return Ok(about_blank_response(&request.url));
         }
-        let policy = self.policy();
-        let egress = select_egress(&url, &policy)?;
+        let egress = select_egress(&url, &self.policy())?;
         record_egress(&egress);
         log::info!("fetch used {egress} {}", request.method);
         match egress.as_str() {
             "file" => self.read_file(&url).await,
             "unix" => self.fetch_unix(&url, &request).await,
+            "pipe" => self.fetch_pipe(&url, &request).await,
             "tcp" => self.fetch_tcp(&url, &request).await,
             "tor" => self.fetch_tor(&url, &request).await,
-            "pipe" => Err(TransportError::ConnectionFailed(
-                "pipe egress is not available on this build".into(),
-            )),
             other => Err(TransportError::NotAvailable(other.to_string())),
         }
     }
@@ -128,6 +144,26 @@ impl RiggingNetwork {
 
     async fn read_file(&self, url: &ParsedUrl) -> Result<DataResponse, TransportError> {
         let path = file_path(url)?;
+        let metadata = tokio::fs::metadata(&path)
+            .await
+            .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+        if metadata.is_dir() {
+            let listing = self.list_directory_path(&path).await?;
+            let body = directory_html(&listing).into_bytes();
+            return Ok(DataResponse {
+                url: url.serialize(),
+                status: 200,
+                headers: vec![
+                    ("Content-Type".into(), b"text/html; charset=utf-8".to_vec()),
+                    ("Content-Length".into(), body.len().to_string().into_bytes()),
+                ],
+                body,
+                peer: Peer {
+                    remote_name: Some(path.display().to_string()),
+                    ..Peer::absent()
+                },
+            });
+        }
         let body = tokio::fs::read(&path)
             .await
             .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
@@ -145,6 +181,43 @@ impl RiggingNetwork {
                 ..Peer::absent()
             },
         })
+    }
+
+    async fn list_directory_path(&self, path: &Path) -> Result<DirectoryListing, TransportError> {
+        let mut reader = tokio::fs::read_dir(path)
+            .await
+            .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+        let mut entries = Vec::new();
+        while let Some(entry) = reader
+            .next_entry()
+            .await
+            .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?
+        {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_dir = entry
+                .file_type()
+                .await
+                .map(|kind| kind.is_dir())
+                .unwrap_or(false);
+            entries.push(DirectoryEntry { name, is_dir });
+        }
+        entries.sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(DirectoryListing {
+            path: path.display().to_string(),
+            entries,
+        })
+    }
+
+    pub async fn list_directory_url(&self, url: &str) -> Result<DirectoryListing, TransportError> {
+        let parsed = ParsedUrl::parse(url)?;
+        if parsed.scheme != "file" {
+            return Err(TransportError::InvalidUrl(
+                "directory listing requires a file URL".into(),
+            ));
+        }
+        select_egress(&parsed, &self.policy())?;
+        let path = file_path(&parsed)?;
+        self.list_directory_path(&path).await
     }
 
     async fn fetch_unix(
@@ -170,6 +243,69 @@ impl RiggingNetwork {
             let _ = (url, request);
             Err(TransportError::ConnectionFailed(
                 "unix sockets are unavailable".into(),
+            ))
+        }
+    }
+
+    async fn fetch_pipe(
+        &self,
+        url: &ParsedUrl,
+        request: &DataRequest,
+    ) -> Result<DataResponse, TransportError> {
+        let name = pipe::pipe_name(url)?;
+        #[cfg(unix)]
+        {
+            let (endpoint, http_path) = if url.host.is_some() {
+                (pipe::endpoint_path(&name), pipe::http_path(url, &name))
+            } else {
+                pipe::navigate_pipe_path(&url.path)?
+            };
+            // Identity is the pipe name or the pipe path, never the remaining HTTP path.
+            let identity = if url.host.is_some() {
+                name.clone()
+            } else {
+                endpoint.to_string_lossy().into_owned()
+            };
+            let path_and_query = path_and_query(&http_path, url.query.as_deref());
+            if pipe::is_fifo(&endpoint) {
+                let file = tokio::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&endpoint)
+                    .await
+                    .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+                let response = self
+                    .speak(file, url, request, &path_and_query, false)
+                    .await?;
+                return Ok(finish(url, response, pipe::peer_for_pipe(&identity)));
+            }
+            let stream = tokio::net::UnixStream::connect(&endpoint)
+                .await
+                .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+            let response = self
+                .speak(stream, url, request, &path_and_query, false)
+                .await?;
+            Ok(finish(url, response, pipe::peer_for_pipe(&identity)))
+        }
+        #[cfg(windows)]
+        {
+            use tokio::net::windows::named_pipe::ClientOptions;
+            let endpoint = pipe::endpoint_path(&name);
+            let http_path = pipe::http_path(url, &name);
+            let path_and_query = path_and_query(&http_path, url.query.as_deref());
+            let stream = ClientOptions::new()
+                .open(endpoint.as_os_str())
+                .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+            let response = self
+                .speak(stream, url, request, &path_and_query, false)
+                .await?;
+            Ok(finish(url, response, pipe::peer_for_pipe(&name)))
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (url, request, name);
+            Err(TransportError::ConnectionFailed(
+                "named pipes are unavailable".into(),
             ))
         }
     }
@@ -275,15 +411,24 @@ impl RiggingNetwork {
         .await
     }
 
-    /// UDP stays refused until Rigging implements it.
+    /// UDP follows policy. Compass and Harbor defaults leave it off.
     pub fn udp_allowed(&self) -> bool {
         self.policy().udp
     }
 
-    /// WebRTC stays refused while UDP is off, and until Rigging implements it.
+    /// WebRTC stays refused while UDP is off. Both must be on.
     pub fn webrtc_allowed(&self) -> bool {
-        let policy = self.policy();
-        policy.webrtc && policy.udp
+        self.policy().webrtc && self.policy().udp
+    }
+
+    pub async fn bind_udp(&self, request: UdpBindRequest) -> Result<UdpBind, TransportError> {
+        if !self.policy().udp {
+            return Err(TransportError::ConnectionFailed("UDP is off".into()));
+        }
+        let (_socket, bound) =
+            udp::bind(&self.policy(), request.host.as_deref(), request.port).await?;
+        UDP_BINDS.fetch_add(1, Ordering::SeqCst);
+        Ok(bound)
     }
 
     /// WebSockets fail closed until the Servo hook can open them through Rigging.
@@ -300,11 +445,11 @@ impl RiggingNetwork {
 }
 
 impl Network for RiggingNetwork {
-    fn fetch(&self, request: DataRequest) -> BoxFuture<'_, Result<DataResponse, NetError>> {
+    fn fetch(&self, request: DataRequest) -> NetworkFuture<'_, DataResponse> {
         Box::pin(async move { RiggingNetwork::fetch(self, request).await.map_err(net_error) })
     }
 
-    fn open_websocket(&self, request: DataRequest) -> BoxFuture<'_, Result<WebSocket, NetError>> {
+    fn open_websocket(&self, request: DataRequest) -> NetworkFuture<'_, WebSocket> {
         Box::pin(async move {
             RiggingNetwork::open_websocket(self, request)
                 .await
@@ -312,7 +457,7 @@ impl Network for RiggingNetwork {
         })
     }
 
-    fn read_file(&self, url: &ParsedUrl) -> BoxFuture<'_, Result<FileBody, NetError>> {
+    fn read_file(&self, url: &ParsedUrl) -> NetworkFuture<'_, FileBody> {
         let serialized = url.serialize();
         let fallback_path = url.path.clone();
         Box::pin(async move {
@@ -334,6 +479,19 @@ impl Network for RiggingNetwork {
         })
     }
 
+    fn list_directory(&self, url: &ParsedUrl) -> NetworkFuture<'_, DirectoryListing> {
+        let serialized = if url.original.is_empty() {
+            url.serialize()
+        } else {
+            url.original.clone()
+        };
+        Box::pin(async move { self.list_directory_url(&serialized).await.map_err(net_error) })
+    }
+
+    fn bind_udp(&self, request: UdpBindRequest) -> NetworkFuture<'_, UdpBind> {
+        Box::pin(async move { RiggingNetwork::bind_udp(self, request).await.map_err(net_error) })
+    }
+
     fn udp_allowed(&self) -> bool {
         RiggingNetwork::udp_allowed(self)
     }
@@ -352,13 +510,12 @@ fn net_error(error: TransportError) -> NetError {
 }
 
 async fn connect_tcp(host: &str, port: u16, udp_allowed: bool) -> Result<TcpStream, TransportError> {
-    if udp_allowed {
-        return TcpStream::connect((host, port))
-            .await
-            .map_err(|error| TransportError::ConnectionFailed(error.to_string()));
-    }
-    // UDP is off, so name lookup uses TCP DNS and the dial uses the resolved address.
-    let addrs = dns_tcp::resolve(host).await?;
+    // Name lookup stays inside Rigging. UDP DNS runs only when UDP is on.
+    let addrs = if udp_allowed {
+        dns_udp::resolve(host).await?
+    } else {
+        dns_tcp::resolve(host).await?
+    };
     let mut last_error = TransportError::ConnectionFailed("TCP connect failed".into());
     for ip in addrs {
         match TcpStream::connect((ip, port)).await {
@@ -387,6 +544,7 @@ fn unix_peer(stream: &tokio::net::UnixStream, socket: &Path) -> Peer {
     }
     peer
 }
+
 
 fn is_about_blank(raw: &str, url: &ParsedUrl) -> bool {
     let raw = raw.trim();
@@ -446,6 +604,32 @@ fn file_path(url: &ParsedUrl) -> Result<PathBuf, TransportError> {
         ));
     }
     Ok(PathBuf::from(&url.path))
+}
+
+fn directory_html(listing: &DirectoryListing) -> String {
+    let mut out = String::from("<!doctype html><title>Index of ");
+    out.push_str(&html_escape(&listing.path));
+    out.push_str("</title><h1>Index of ");
+    out.push_str(&html_escape(&listing.path));
+    out.push_str("</h1><ul>");
+    for entry in &listing.entries {
+        out.push_str("<li>");
+        out.push_str(&html_escape(&entry.name));
+        if entry.is_dir {
+            out.push('/');
+        }
+        out.push_str("</li>");
+    }
+    out.push_str("</ul>");
+    out
+}
+
+fn html_escape(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 fn mime_for_path(path: &Path) -> String {
@@ -518,6 +702,21 @@ mod tests {
     use super::*;
     use crate::policy::Policy;
 
+    fn request_for(
+        url: &str,
+        method: &str,
+        headers: Vec<(String, Vec<u8>)>,
+        body: Vec<u8>,
+    ) -> DataRequest {
+        DataRequest {
+            url: url.to_string(),
+            parsed_url: ParsedUrl::parse(url).unwrap(),
+            method: method.into(),
+            headers,
+            body,
+        }
+    }
+
     #[tokio::test]
     async fn file_read_reports_path_and_no_ip() {
         let dir = std::env::temp_dir().join("rigging-network-file-test");
@@ -536,6 +735,16 @@ mod tests {
             response.peer.remote_name.as_deref(),
             Some(path.to_str().unwrap())
         );
+
+        let listing = network.list_directory_url(&format!("file://{}", dir.display())).await.unwrap();
+        assert!(listing.entries.iter().any(|entry| entry.name == "page.html"));
+        let dir_page = network
+            .read_file_url(&format!("file://{}", dir.display()))
+            .await
+            .unwrap();
+        let html = String::from_utf8(dir_page.body).unwrap();
+        assert!(html.contains("page.html"), "{html}");
+        assert_eq!(dir_page.peer.ip, None);
         assert!(!network.udp_allowed());
         assert!(!network.webrtc_allowed());
         assert!(!Policy::compass().udp);
@@ -569,12 +778,7 @@ mod tests {
         let network = RiggingNetwork::new(Policy::harbor());
         let url = format!("http::unix//{}/", path.display());
         let response = network
-            .fetch(DataRequest {
-                url,
-                method: "GET".into(),
-                headers: vec![],
-                body: vec![],
-            })
+            .fetch(request_for(&url, "GET", vec![], vec![]))
             .await
             .unwrap();
         assert_eq!(response.status, 200);
@@ -617,12 +821,12 @@ mod tests {
         let network = RiggingNetwork::new(Policy::harbor());
         let url = format!("http::unix//{}/", path.display());
         let response = network
-            .fetch(DataRequest {
-                url,
-                method: "PUT".into(),
-                headers: vec![("Content-Type".into(), b"text/plain".to_vec())],
-                body: b"value=2".to_vec(),
-            })
+            .fetch(request_for(
+                &url,
+                "PUT",
+                vec![("Content-Type".into(), b"text/plain".to_vec())],
+                b"value=2".to_vec(),
+            ))
             .await
             .unwrap();
         assert_eq!(response.status, 200);
@@ -658,12 +862,12 @@ mod tests {
         let network = RiggingNetwork::new(Policy::harbor());
         let url = format!("http::unix//{}/", path.display());
         let response = network
-            .fetch(DataRequest {
-                url,
-                method: "POST".into(),
-                headers: vec![("Content-Type".into(), b"text/plain".to_vec())],
-                body: b"form=1".to_vec(),
-            })
+            .fetch(request_for(
+                &url,
+                "POST",
+                vec![("Content-Type".into(), b"text/plain".to_vec())],
+                b"form=1".to_vec(),
+            ))
             .await
             .unwrap();
         assert_eq!(response.status, 200);
@@ -678,27 +882,81 @@ mod tests {
     async fn websocket_fails_closed() {
         let network = RiggingNetwork::new(Policy::compass());
         let error = network
-            .open_websocket(DataRequest {
-                url: "wss://example.com/socket".into(),
-                method: "GET".into(),
-                headers: vec![],
-                body: vec![],
-            })
+            .open_websocket(request_for("wss://example.com/socket", "GET", vec![], vec![]))
             .await
             .unwrap_err();
         assert!(error.to_string().contains("WebSocket"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pipe_fetch_loads_when_pipe_is_on_and_fails_when_off() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let path = std::env::temp_dir().join("rigging-pipe-test.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 1024];
+            let _ = stream.read(&mut buf).await.unwrap();
+            let body = b"<html>pipe</html>";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.write_all(body).await.unwrap();
+        });
+
+        let url = format!("http::pipe//{}/", path.display());
+        let mut on = Policy::compass();
+        on.pipe = true;
+        on.tor = false;
+        let network = RiggingNetwork::new(on);
+        let response = network
+            .fetch(request_for(&url, "GET", vec![], vec![]))
+            .await
+            .unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"<html>pipe</html>");
+        assert_eq!(response.peer.ip, None);
+        assert_eq!(response.peer.port, None);
+        assert_eq!(
+            response.peer.remote_name.as_deref(),
+            Some(path.to_str().unwrap())
+        );
+        server.await.unwrap();
+
+        let off = RiggingNetwork::new(Policy::compass());
+        let error = off
+            .fetch(request_for(&url, "GET", vec![], vec![]))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("pipe is not loaded"), "{error}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn udp_bind_is_refused_while_udp_is_off() {
+        let network = RiggingNetwork::new(Policy::compass());
+        let error = network
+            .bind_udp(UdpBindRequest {
+                parsed_url: ParsedUrl::parse("https://example.com/").unwrap(),
+                host: Some("127.0.0.1".into()),
+                port: 0,
+            })
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("UDP is off"), "{error}");
+        assert!(!network.udp_allowed());
+        assert!(!network.webrtc_allowed());
     }
 
     #[tokio::test]
     async fn harbor_fetch_refuses_https() {
         let network = RiggingNetwork::new(Policy::harbor());
         let error = network
-            .fetch(DataRequest {
-                url: "https://example.com/".into(),
-                method: "GET".into(),
-                headers: vec![],
-                body: vec![],
-            })
+            .fetch(request_for("https://example.com/", "GET", vec![], vec![]))
             .await
             .unwrap_err();
         assert!(
@@ -712,12 +970,7 @@ mod tests {
         let network = RiggingNetwork::new(Policy::compass());
         for url in ["about:blank", "about://blank"] {
             let response = network
-                .fetch(DataRequest {
-                    url: url.into(),
-                    method: "GET".into(),
-                    headers: vec![],
-                    body: vec![],
-                })
+                .fetch(request_for(url, "GET", vec![], vec![]))
                 .await
                 .unwrap();
             assert_eq!(response.status, 200);

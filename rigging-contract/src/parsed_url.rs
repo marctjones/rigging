@@ -20,6 +20,8 @@ use crate::error::NetError;
 /// One parsed URL. Every egress receives this whole value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedUrl {
+    /// Original spelling the parser received.
+    pub original: String,
     pub scheme: String,
     /// Pinned egress, or absent when policy must fill it.
     pub egress: Option<String>,
@@ -36,47 +38,49 @@ pub struct ParsedUrl {
 impl ParsedUrl {
     /// Parse a standard or extended URL.
     pub fn parse(input: &str) -> Result<Self, NetError> {
-        let input = input.trim();
-        if input.is_empty() {
+        let original = input.trim();
+        if original.is_empty() {
             return Err(invalid("URL cannot be empty"));
         }
 
         // WHATWG parsers turn `http::unix///path` into `http:unix///path`.
-        let normalized = restore_extended_form(input);
+        let normalized = restore_extended_form(original);
         let input = normalized.as_str();
 
-        if let Some(rest) = input.strip_prefix("tor://") {
-            let mut parsed = Self::parse(&format!("https://{rest}"))?;
+        let mut parsed = if let Some(rest) = input.strip_prefix("tor://") {
+            let mut parsed = Self::parse_standard(&format!("https://{rest}"))?;
             parsed.egress = Some("tor".into());
-            return Ok(parsed);
-        }
-
-        let Some(scheme_end) = input.find(':') else {
-            return Err(invalid("URL is missing a scheme"));
-        };
-        let scheme_raw = &input[..scheme_end];
-        if scheme_raw.is_empty() || scheme_raw.contains('/') {
-            return Err(invalid("URL scheme is invalid"));
-        }
-
-        // Alias: https+tor://example.com/path
-        if let Some((scheme, egress)) = scheme_raw.split_once('+') {
-            if scheme.is_empty() || egress.is_empty() || egress.contains('+') {
-                return Err(invalid("egress alias is invalid"));
+            parsed
+        } else {
+            let Some(scheme_end) = input.find(':') else {
+                return Err(invalid("URL is missing a scheme"));
+            };
+            let scheme_raw = &input[..scheme_end];
+            if scheme_raw.is_empty() || scheme_raw.contains('/') {
+                return Err(invalid("URL scheme is invalid"));
             }
-            let rest = &input[scheme_end + 1..];
-            let standard = format!("{scheme}:{rest}");
-            let mut parsed = Self::parse_standard(&standard)?;
-            parsed.egress = Some(egress.to_ascii_lowercase());
-            return Ok(parsed);
-        }
 
-        let rest = &input[scheme_end + 1..];
-        if let Some(explicit) = rest.strip_prefix(':') {
-            return Self::parse_pinned(scheme_raw, explicit);
-        }
-
-        Self::parse_standard(input)
+            // Alias: https+tor://example.com/path
+            if let Some((scheme, egress)) = scheme_raw.split_once('+') {
+                if scheme.is_empty() || egress.is_empty() || egress.contains('+') {
+                    return Err(invalid("egress alias is invalid"));
+                }
+                let rest = &input[scheme_end + 1..];
+                let standard = format!("{scheme}:{rest}");
+                let mut parsed = Self::parse_standard(&standard)?;
+                parsed.egress = Some(egress.to_ascii_lowercase());
+                parsed
+            } else {
+                let rest = &input[scheme_end + 1..];
+                if let Some(explicit) = rest.strip_prefix(':') {
+                    Self::parse_pinned(scheme_raw, explicit)?
+                } else {
+                    Self::parse_standard(input)?
+                }
+            }
+        };
+        parsed.original = original.to_string();
+        Ok(parsed)
     }
 
     /// Resolve `input` against this URL. A relative reference keeps a pinned egress.
@@ -88,6 +92,7 @@ impl ParsedUrl {
         if input.starts_with('#') {
             let mut next = self.clone();
             next.fragment = Some(input[1..].to_string());
+            next.original = next.serialize();
             return Ok(next);
         }
         if has_scheme(input) {
@@ -112,15 +117,18 @@ impl ParsedUrl {
             if query.is_some() {
                 absolute.query = next.query;
             }
+            absolute.original = absolute.serialize();
             return Ok(absolute);
         }
 
         if path_part.starts_with('/') {
             next.path = path_part.to_string();
+            next.original = next.serialize();
             return Ok(next);
         }
 
         if path_part.is_empty() {
+            next.original = next.serialize();
             return Ok(next);
         }
 
@@ -129,6 +137,7 @@ impl ParsedUrl {
             None => "/",
         };
         next.path = normalize_path(&format!("{base_dir}{path_part}"));
+        next.original = next.serialize();
         Ok(next)
     }
 
@@ -200,6 +209,7 @@ impl ParsedUrl {
             let (without_fragment, fragment) = split_fragment(authority);
             let (path, query) = split_query(without_fragment);
             Self {
+                original: String::new(),
                 scheme: scheme.to_string(),
                 egress: None,
                 username: None,
@@ -229,6 +239,7 @@ impl ParsedUrl {
         // An empty host with a present authority is still absent.
         let host = host.filter(|value| !value.is_empty());
         Ok(Self {
+            original: input.to_string(),
             scheme: url.scheme().to_string(),
             egress: None,
             username: empty_to_none(url.username()),
@@ -330,6 +341,7 @@ mod tests {
         assert_eq!(url.query.as_deref(), Some("q=1"));
         assert_eq!(url.fragment.as_deref(), Some("frag"));
         assert_eq!(url.serialize(), "https://example.com/path?q=1#frag");
+        assert_eq!(url.original, "https://example.com/path?q=1#frag");
     }
 
     #[test]
@@ -400,5 +412,16 @@ mod tests {
         assert_eq!(url.egress.as_deref(), Some("unix"));
         assert_eq!(url.host, None);
         assert_eq!(url.path, "/tmp/app.sock/api");
+    }
+
+    #[test]
+    fn pipe_url_keeps_host_and_path() {
+        let named = ParsedUrl::parse("http::pipe//myapp/api").unwrap();
+        assert_eq!(named.egress.as_deref(), Some("pipe"));
+        assert_eq!(named.host.as_deref(), Some("myapp"));
+        assert_eq!(named.path, "/api");
+        let path = ParsedUrl::parse("http::pipe///tmp/rigging-pipe/api").unwrap();
+        assert_eq!(path.host, None);
+        assert_eq!(path.path, "/tmp/rigging-pipe/api");
     }
 }

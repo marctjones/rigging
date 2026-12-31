@@ -75,8 +75,21 @@ impl Network for ServoNetwork {
 }
 
 fn request_from_servo(request: DataRequest) -> crate::DataRequest {
+    let parsed_url = crate::ParsedUrl::parse(&request.url).unwrap_or_else(|_| crate::ParsedUrl {
+        original: request.parsed_url.original.clone(),
+        scheme: request.parsed_url.scheme.clone(),
+        egress: None,
+        username: None,
+        password: None,
+        host: request.parsed_url.host.clone(),
+        port: request.parsed_url.port,
+        path: request.parsed_url.path.clone(),
+        query: request.parsed_url.query.clone(),
+        fragment: request.parsed_url.fragment.clone(),
+    });
     crate::DataRequest {
         url: request.url,
+        parsed_url,
         method: request.method,
         headers: request.headers,
         body: request.body,

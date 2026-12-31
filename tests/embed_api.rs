@@ -13,9 +13,12 @@ fn browser_config_keeps_an_extended_unix_url() {
 
 #[cfg(feature = "servo")]
 #[test]
-fn unix_only_stores_the_unix_transport() {
+fn unix_only_stores_harbor_local_transports() {
     let config = BrowserConfig::new("http::unix///tmp/app.sock/").unix_only();
-    assert_eq!(config.allowed_transports, Some(vec![Transport::Unix]));
+    assert_eq!(
+        config.allowed_transports,
+        Some(vec![Transport::Unix, Transport::NamedPipe])
+    );
 }
 
 #[test]

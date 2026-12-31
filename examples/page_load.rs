@@ -60,9 +60,10 @@ fn main() {
             both.tcp = true;
             config = config.with_policy(both);
         }
+        "pipe" => config = config.with_transport_restriction(vec![Transport::NamedPipe]),
         "closed" => config = config.with_transport_restriction(Vec::new()),
         _ => {
-            eprintln!("--policy must be compass, harbor, tcp, tcp-tor, or closed");
+            eprintln!("--policy must be compass, harbor, tcp, tcp-tor, pipe, or closed");
             process::exit(2);
         }
     }
@@ -92,11 +93,13 @@ fn main() {
         .trim()
         .replace(' ', "_");
     let line = format!(
-        "tcp={} tor={} unix={} file={} title={} screenshot={}",
+        "tcp={} tor={} unix={} pipe={} file={} udp={} title={} screenshot={}",
         counts.tcp,
         counts.tor,
         counts.unix,
+        counts.pipe,
         counts.file,
+        counts.udp,
         title,
         screenshot
             .as_ref()
