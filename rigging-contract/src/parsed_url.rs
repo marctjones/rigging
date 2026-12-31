@@ -142,7 +142,13 @@ impl ParsedUrl {
     }
 
     /// Standard form. A mapped egress is not written.
+    ///
+    /// `about:`, `data:`, `blob:`, and `javascript:` keep their WHATWG
+    /// cannot-be-a-base spelling, so `about:blank` stays `about:blank`.
     pub fn serialize_standard(&self) -> String {
+        if cannot_be_a_base_scheme(&self.scheme) {
+            return serialize_cannot_be_a_base(self);
+        }
         let mut out = String::new();
         out.push_str(&self.scheme);
         out.push(':');
@@ -183,6 +189,32 @@ impl ParsedUrl {
             out.push_str(fragment);
         }
         out
+    }
+
+    /// Chrome display spelling: stored fields plus the egress actually used.
+    ///
+    /// Address bar, link hover, and view-source use this string. The page and
+    /// the stored URL do not.
+    pub fn chrome_display(&self, egress_used: &str) -> String {
+        if self.scheme == "file" || cannot_be_a_base_scheme(&self.scheme) {
+            return self.serialize_standard();
+        }
+        if matches!(egress_used, "unix" | "pipe")
+            || matches!(self.egress.as_deref(), Some("unix" | "pipe"))
+        {
+            let mut shown = self.clone();
+            if matches!(egress_used, "unix" | "pipe") {
+                shown.egress = Some(egress_used.to_string());
+            }
+            return shown.serialize();
+        }
+        if matches!(self.scheme.as_str(), "http" | "https" | "ws" | "wss") {
+            let standard = self.serialize_standard();
+            let prefix = format!("{}:", self.scheme);
+            let rest = standard.strip_prefix(&prefix).unwrap_or(&standard);
+            return format!("{}::{}{}", self.scheme, egress_used, rest);
+        }
+        self.serialize_standard()
     }
 
     /// Pinned form when egress is present; otherwise the standard form.
@@ -230,6 +262,20 @@ impl ParsedUrl {
 
     fn parse_standard(input: &str) -> Result<Self, NetError> {
         let url = url::Url::parse(input).map_err(|error| invalid(&error.to_string()))?;
+        if url.cannot_be_a_base() || cannot_be_a_base_scheme(url.scheme()) {
+            return Ok(Self {
+                original: input.to_string(),
+                scheme: url.scheme().to_string(),
+                egress: None,
+                username: None,
+                password: None,
+                host: None,
+                port: None,
+                path: url.path().to_string(),
+                query: url.query().map(str::to_string),
+                fragment: url.fragment().map(str::to_string),
+            });
+        }
         let host = match url.host() {
             Some(url::Host::Domain(domain)) => Some(domain.to_string()),
             Some(url::Host::Ipv4(addr)) => Some(addr.to_string()),
@@ -251,6 +297,26 @@ impl ParsedUrl {
             fragment: url.fragment().map(str::to_string),
         })
     }
+}
+
+fn cannot_be_a_base_scheme(scheme: &str) -> bool {
+    matches!(scheme, "about" | "data" | "blob" | "javascript")
+}
+
+fn serialize_cannot_be_a_base(url: &ParsedUrl) -> String {
+    let mut out = String::new();
+    out.push_str(&url.scheme);
+    out.push(':');
+    out.push_str(&url.path);
+    if let Some(query) = &url.query {
+        out.push('?');
+        out.push_str(query);
+    }
+    if let Some(fragment) = &url.fragment {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    out
 }
 
 fn restore_extended_form(input: &str) -> String {
@@ -423,5 +489,69 @@ mod tests {
         let path = ParsedUrl::parse("http::pipe///tmp/rigging-pipe/api").unwrap();
         assert_eq!(path.host, None);
         assert_eq!(path.path, "/tmp/rigging-pipe/api");
+    }
+
+    #[test]
+    fn cannot_be_a_base_keeps_whatwg_spelling() {
+        for input in [
+            "about:blank",
+            "data:text/plain,hello",
+            "blob:https://example.com/550e8400-e29b-41d4-a716-446655440000",
+            "javascript:void(0)",
+        ] {
+            let url = ParsedUrl::parse(input).unwrap();
+            assert_eq!(url.serialize_standard(), input, "{input}");
+            assert_eq!(url.serialize(), input, "{input}");
+            assert_eq!(url.egress, None);
+            assert_eq!(url.host, None);
+        }
+        let blank = ParsedUrl::parse("about:blank").unwrap();
+        assert_eq!(blank.serialize(), "about:blank");
+        assert_ne!(blank.serialize(), "about://blank");
+    }
+
+    #[test]
+    fn relative_join_keeps_tcp_pin() {
+        let base = ParsedUrl::parse("http::tcp//127.0.0.1:8765/page-a.html").unwrap();
+        let next = base.join("page-b.html").unwrap();
+        assert_eq!(next.egress.as_deref(), Some("tcp"));
+        assert_eq!(next.host.as_deref(), Some("127.0.0.1"));
+        assert_eq!(next.port, Some(8765));
+        assert_eq!(next.path, "/page-b.html");
+        assert_eq!(next.serialize(), "http::tcp//127.0.0.1:8765/page-b.html");
+    }
+
+    #[test]
+    fn relative_join_keeps_tor_pin() {
+        let base = ParsedUrl::parse("https::tor//example.com/path").unwrap();
+        let next = base.join("other").unwrap();
+        assert_eq!(next.egress.as_deref(), Some("tor"));
+        assert_eq!(next.host.as_deref(), Some("example.com"));
+        assert_eq!(next.path, "/other");
+        assert_eq!(next.serialize(), "https::tor//example.com/other");
+    }
+
+    #[test]
+    fn chrome_display_writes_the_egress_actually_used() {
+        let standard = ParsedUrl::parse("https://example.com/").unwrap();
+        assert_eq!(standard.serialize(), "https://example.com/");
+        assert_eq!(standard.chrome_display("tor"), "https::tor//example.com/");
+        assert_eq!(standard.chrome_display("tcp"), "https::tcp//example.com/");
+
+        let pinned = ParsedUrl::parse("https::tor//example.com/").unwrap();
+        assert_eq!(pinned.chrome_display("tor"), "https::tor//example.com/");
+
+        let file = ParsedUrl::parse("file:///tmp/page.html").unwrap();
+        assert_eq!(file.chrome_display("file"), "file:///tmp/page.html");
+
+        let unix = ParsedUrl::parse("http::unix///tmp/app.sock/api").unwrap();
+        assert_eq!(
+            unix.chrome_display("unix"),
+            "http::unix///tmp/app.sock/api"
+        );
+        assert_eq!(unix.host, None);
+
+        let pipe = ParsedUrl::parse("http::pipe//myapp/api").unwrap();
+        assert_eq!(pipe.chrome_display("pipe"), "http::pipe//myapp/api");
     }
 }

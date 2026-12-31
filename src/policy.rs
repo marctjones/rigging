@@ -4,6 +4,8 @@
 
 //! Default map and host rules. Policy chooses egress. It does not dial.
 
+use std::collections::HashMap;
+
 use crate::parsed_url::ParsedUrl;
 use crate::types::TransportError;
 
@@ -19,7 +21,37 @@ pub struct Policy {
     pub webrtc: bool,
     /// When true, a `.onion` host whose candidate egress is TCP is moved to Tor.
     pub onion_to_tor: bool,
+    /// When true, a host stays on the egress first used for that host.
+    pub sticky_host: bool,
     pub block_hosts: Vec<String>,
+}
+
+/// First-used egress for each host. Sticky host reads this after the default map.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StickyHosts {
+    records: HashMap<String, String>,
+}
+
+impl StickyHosts {
+    /// Remember the egress that first carried a successful top-level load of `host`.
+    pub fn record(&mut self, host: &str, egress: &str) {
+        let host = host.to_ascii_lowercase();
+        if host.is_empty() || egress.is_empty() {
+            return;
+        }
+        self.records.entry(host).or_insert_with(|| egress.to_string());
+    }
+
+    /// Egress first used for `host`, if that host has a record.
+    pub fn get(&self, host: &str) -> Option<&str> {
+        self.records
+            .get(&host.to_ascii_lowercase())
+            .map(String::as_str)
+    }
+
+    pub fn clear(&mut self) {
+        self.records.clear();
+    }
 }
 
 impl Policy {
@@ -41,6 +73,7 @@ impl Policy {
             udp: false,
             webrtc: false,
             onion_to_tor: true,
+            sticky_host: true,
             block_hosts: Vec::new(),
         }
     }
@@ -61,6 +94,7 @@ impl Policy {
             udp: false,
             webrtc: false,
             onion_to_tor: false,
+            sticky_host: false,
             block_hosts: Vec::new(),
         }
     }
@@ -87,6 +121,8 @@ impl Policy {
             webrtc: false,
             // A `.onion` host stays off TCP even when the caller loaded only TCP.
             onion_to_tor: true,
+            // Harbor and other restricted lists leave sticky host off.
+            sticky_host: false,
             block_hosts: Vec::new(),
         }
     }
@@ -105,7 +141,19 @@ impl Policy {
 }
 
 /// Choose the egress for `url`. File loads return `file`.
+///
+/// Sticky host is applied only when `sticky` holds a record and the policy
+/// turns sticky host on. A two-argument call has no host records.
 pub fn select_egress(url: &ParsedUrl, policy: &Policy) -> Result<String, TransportError> {
+    select_egress_with_sticky(url, policy, None)
+}
+
+/// Choose the egress after the default map, sticky host, and host rules.
+pub fn select_egress_with_sticky(
+    url: &ParsedUrl,
+    policy: &Policy,
+    sticky: Option<&StickyHosts>,
+) -> Result<String, TransportError> {
     if let Some(host) = &url.host {
         if host_blocked(host, &policy.block_hosts) {
             return Err(TransportError::ConnectionFailed("host is blocked".into()));
@@ -129,6 +177,14 @@ pub fn select_egress(url: &ParsedUrl, policy: &Policy) -> Result<String, Transpo
         Some(pinned) => pinned.clone(),
         None => default_map(policy)?,
     };
+
+    if policy.sticky_host {
+        if let (Some(host), Some(sticky)) = (url.host.as_deref(), sticky) {
+            if let Some(recorded) = sticky.get(host) {
+                candidate = recorded.to_string();
+            }
+        }
+    }
 
     if policy.onion_to_tor
         && candidate == "tcp"
@@ -301,6 +357,62 @@ mod tests {
         );
         assert_eq!(
             select_egress(&parse("https://example.onion/"), &policy).unwrap(),
+            "tor"
+        );
+    }
+
+    #[test]
+    fn compass_defaults_sticky_host_on_and_harbor_leaves_it_off() {
+        assert!(Policy::compass().sticky_host);
+        assert!(!Policy::harbor().sticky_host);
+        assert!(!Policy::from_allowed_transports(Some(&[crate::Transport::Unix])).sticky_host);
+        assert!(
+            Policy::from_allowed_transports(None).sticky_host,
+            "None keeps Compass defaults, including sticky host"
+        );
+    }
+
+    #[test]
+    fn sticky_host_keeps_tor_after_tcp_is_turned_on() {
+        let mut sticky = StickyHosts::default();
+        sticky.record("example.com", "tor");
+        let mut policy = Policy::compass();
+        policy.tcp = true;
+        assert_eq!(
+            select_egress_with_sticky(&parse("https://example.com/"), &policy, Some(&sticky))
+                .unwrap(),
+            "tor"
+        );
+        policy.sticky_host = false;
+        assert_eq!(
+            select_egress_with_sticky(&parse("https://example.com/"), &policy, Some(&sticky))
+                .unwrap(),
+            "tcp"
+        );
+    }
+
+    #[test]
+    fn sticky_host_does_not_reopen_tcp() {
+        let mut sticky = StickyHosts::default();
+        sticky.record("example.com", "tcp");
+        let policy = Policy::compass();
+        assert!(policy.sticky_host);
+        assert!(!policy.tcp);
+        let error =
+            select_egress_with_sticky(&parse("https://example.com/"), &policy, Some(&sticky))
+                .unwrap_err();
+        assert!(error.to_string().contains("tcp is not loaded"), "{error}");
+    }
+
+    #[test]
+    fn onion_host_rule_still_moves_tcp_to_tor_while_sticky_is_on() {
+        let mut sticky = StickyHosts::default();
+        sticky.record("example.onion", "tcp");
+        let mut policy = Policy::compass();
+        policy.tcp = true;
+        assert_eq!(
+            select_egress_with_sticky(&parse("https://example.onion/"), &policy, Some(&sticky))
+                .unwrap(),
             "tor"
         );
     }

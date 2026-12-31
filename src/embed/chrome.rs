@@ -29,6 +29,7 @@ pub enum ChromeCommand {
     Back,
     Reload,
     SetTcp(bool),
+    SetStickyHost(bool),
     Quit,
 }
 

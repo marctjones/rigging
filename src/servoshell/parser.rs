@@ -28,14 +28,8 @@ pub fn get_default_url(url: Option<&str>) -> (ServoUrl, RequestTransport, Option
         return blank_page();
     };
 
-    // `about:blank` is a cannot-be-a-base URL. Serializing it through the
-    // extended parser would rewrite it to `about://blank`, which Servo rejects.
     let serialized = parsed.serialize();
-    let spelling = if parsed.scheme == "about" {
-        url_str
-    } else {
-        serialized.as_str()
-    };
+    let spelling = serialized.as_str();
     let Ok(servo_url) = ServoUrl::parse(spelling) else {
         eprintln!("[Parser] Failed to parse URL");
         return blank_page();

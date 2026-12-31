@@ -109,8 +109,10 @@ pub mod embed;
 pub mod servoshell;
 
 // Transport layer re-exports
-pub use network::{egress_counts, reset_egress_counts, EgressCounts, RiggingNetwork};
-pub use policy::{select_egress, Policy};
+pub use network::{
+    egress_counts, reset_egress_counts, CommittedLoad, EgressCounts, ResolvedLink, RiggingNetwork,
+};
+pub use policy::{select_egress, select_egress_with_sticky, Policy, StickyHosts};
 pub use rigging_contract::{
     DataRequest, DataResponse, DirectoryEntry, DirectoryListing, FileBody, NetError, Network,
     NetworkFuture, ParsedUrl, Peer, UdpBind, UdpBindRequest, WebSocket,
@@ -119,7 +121,9 @@ pub use transport_url::TransportUrl;
 pub use types::{Transport, TransportChain, TransportError};
 
 #[cfg(feature = "servo")]
-pub use servo_network::{current_policy, install_servo_network, set_policy};
+pub use servo_network::{
+    committed_load, current_policy, install_servo_network, resolve_link, set_policy,
+};
 
 #[cfg(feature = "unix")]
 pub use unix_connector::UnixConnector;

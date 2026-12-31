@@ -102,3 +102,16 @@ fn contract_parser_omits_mapped_egress() {
     assert_eq!(url.egress, None);
     assert_eq!(url.serialize(), "https://example.com/path");
 }
+
+#[test]
+fn about_blank_serialize_stays_about_blank() {
+    let url = ParsedUrl::parse("about:blank").unwrap();
+    assert_eq!(url.serialize(), "about:blank");
+    assert_eq!(url.serialize_standard(), "about:blank");
+}
+
+#[test]
+fn chrome_display_names_the_mapped_egress() {
+    let url = ParsedUrl::parse("https://example.com/").unwrap();
+    assert_eq!(url.chrome_display("tor"), "https::tor//example.com/");
+}

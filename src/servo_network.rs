@@ -240,3 +240,20 @@ pub fn set_policy(policy: Policy) -> Result<(), TransportError> {
     network.set_policy(policy);
     Ok(())
 }
+
+/// Egress that carried the last committed document load, if the network is installed.
+pub fn committed_load() -> Option<crate::CommittedLoad> {
+    INSTALLED_NETWORK
+        .get()
+        .and_then(|network| network.committed_load())
+}
+
+/// Resolve a hovered or typed href with the same path a click would use.
+pub fn resolve_link(base: &str, href: &str) -> Result<crate::ResolvedLink, TransportError> {
+    let Some(network) = INSTALLED_NETWORK.get() else {
+        return Err(TransportError::ConnectionFailed(
+            "Rigging network is not installed".into(),
+        ));
+    };
+    network.resolve_link(base, href)
+}

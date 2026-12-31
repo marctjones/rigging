@@ -92,14 +92,30 @@ fn main() {
         .unwrap_or_default()
         .trim()
         .replace(' ', "_");
+    let report_load = rigging::committed_load();
+    let egress = report_load
+        .as_ref()
+        .map(|load| load.egress.as_str())
+        .unwrap_or("");
+    let chrome = report_load
+        .as_ref()
+        .map(|load| load.chrome_url.replace(' ', "_"))
+        .unwrap_or_default();
+    let stored = report_load
+        .as_ref()
+        .map(|load| load.stored_url.replace(' ', "_"))
+        .unwrap_or_default();
     let line = format!(
-        "tcp={} tor={} unix={} pipe={} file={} udp={} title={} screenshot={}",
+        "tcp={} tor={} unix={} pipe={} file={} udp={} egress={} chrome={} stored={} title={} screenshot={}",
         counts.tcp,
         counts.tor,
         counts.unix,
         counts.pipe,
         counts.file,
         counts.udp,
+        egress,
+        chrome,
+        stored,
         title,
         screenshot
             .as_ref()

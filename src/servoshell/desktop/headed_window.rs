@@ -255,6 +255,11 @@ impl Window {
                     crate::reset_egress_counts();
                     webview.reload();
                 },
+                ChromeCommand::SetStickyHost(on) => {
+                    let mut policy = crate::current_policy().unwrap_or_else(crate::Policy::compass);
+                    policy.sticky_host = on;
+                    let _ = crate::set_policy(policy);
+                },
                 ChromeCommand::Quit => window.schedule_close(),
             }
         }

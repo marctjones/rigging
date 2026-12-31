@@ -55,16 +55,53 @@ fn handle_client(stream: UnixStream) {
             let policy = crate::current_policy().unwrap_or_else(crate::Policy::compass);
             let counts = crate::egress_counts();
             let title = crate::embed::chrome::current_title();
+            let report = crate::committed_load();
+            let egress = report
+                .as_ref()
+                .map(|load| load.egress.as_str())
+                .unwrap_or("");
+            let chrome = report
+                .as_ref()
+                .map(|load| load.chrome_url.replace(' ', "_"))
+                .unwrap_or_default();
+            let stored = report
+                .as_ref()
+                .map(|load| load.stored_url.replace(' ', "_"))
+                .unwrap_or_default();
             let _ = writeln!(
                 writer,
-                "tcp={} tor={} udp={} fetches_tcp={} fetches_tor={} title={}",
+                "tcp={} tor={} udp={} sticky={} fetches_tcp={} fetches_tor={} egress={} chrome={} stored={} title={}",
                 policy.tcp as u8,
                 policy.tor as u8,
                 policy.udp as u8,
+                policy.sticky_host as u8,
                 counts.tcp,
                 counts.tor,
+                egress,
+                chrome,
+                stored,
                 title.replace(' ', "_")
             );
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("resolve ") {
+            let mut parts = rest.splitn(2, ' ');
+            let base = parts.next().unwrap_or("").trim();
+            let href = parts.next().unwrap_or("").trim();
+            match crate::resolve_link(base, href) {
+                Ok(link) => {
+                    let _ = writeln!(
+                        writer,
+                        "egress={} chrome={} stored={}",
+                        link.egress,
+                        link.chrome_url.replace(' ', "_"),
+                        link.stored_url.replace(' ', "_")
+                    );
+                },
+                Err(error) => {
+                    let _ = writeln!(writer, "error {error}");
+                },
+            }
             continue;
         }
         if line == "reset" {
@@ -90,6 +127,8 @@ fn parse_command(line: &str) -> Option<ChromeCommand> {
         "reload" => Some(ChromeCommand::Reload),
         "tcp on" => Some(ChromeCommand::SetTcp(true)),
         "tcp off" => Some(ChromeCommand::SetTcp(false)),
+        "sticky on" => Some(ChromeCommand::SetStickyHost(true)),
+        "sticky off" => Some(ChromeCommand::SetStickyHost(false)),
         "quit" => Some(ChromeCommand::Quit),
         _ => None,
     }
