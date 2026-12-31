@@ -9,7 +9,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
-use servo::net::network_hook::{self, DataRequest, DataResponse, Network, Peer};
+use servo::net::network_hook::{self, DataRequest, DataResponse, Network, ParsedUrl, Peer};
 use servo::{ExtendedUrl, ExtendedUrlParser};
 
 use crate::network::RiggingNetwork;
@@ -72,6 +72,54 @@ impl Network for ServoNetwork {
     fn webrtc_allowed(&self) -> bool {
         self.inner.webrtc_allowed()
     }
+
+    fn list_directory(
+        &self,
+        url: String,
+    ) -> Pin<Box<dyn Future<Output = Result<servo::net::network_hook::DirectoryListing, String>> + Send + '_>>
+    {
+        Box::pin(async move {
+            let listing = self
+                .inner
+                .list_directory_url(&url)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(servo::net::network_hook::DirectoryListing {
+                path: listing.path,
+                entries: listing
+                    .entries
+                    .into_iter()
+                    .map(|entry| servo::net::network_hook::DirectoryEntry {
+                        name: entry.name,
+                        is_dir: entry.is_dir,
+                    })
+                    .collect(),
+            })
+        })
+    }
+
+    fn bind_udp(
+        &self,
+        request: servo::net::network_hook::UdpBindRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<servo::net::network_hook::UdpBind, String>> + Send + '_>>
+    {
+        Box::pin(async move {
+            let bound = self
+                .inner
+                .bind_udp(crate::UdpBindRequest {
+                    parsed_url: parsed_from_servo(&request.parsed_url),
+                    host: request.host,
+                    port: request.port,
+                })
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(servo::net::network_hook::UdpBind {
+                local_name: bound.local_name,
+                ip: bound.ip,
+                port: bound.port,
+            })
+        })
+    }
 }
 
 fn request_from_servo(request: DataRequest) -> crate::DataRequest {
@@ -94,6 +142,21 @@ fn request_from_servo(request: DataRequest) -> crate::DataRequest {
         headers: request.headers,
         body: request.body,
     }
+}
+
+fn parsed_from_servo(url: &ParsedUrl) -> crate::ParsedUrl {
+    crate::ParsedUrl::parse(&url.original).unwrap_or_else(|_| crate::ParsedUrl {
+        original: url.original.clone(),
+        scheme: url.scheme.clone(),
+        egress: None,
+        username: None,
+        password: None,
+        host: url.host.clone(),
+        port: url.port,
+        path: url.path.clone(),
+        query: url.query.clone(),
+        fragment: url.fragment.clone(),
+    })
 }
 
 fn response_to_servo(response: crate::DataResponse) -> DataResponse {
