@@ -60,17 +60,18 @@ fn handle_client(stream: UnixStream) {
                 .as_ref()
                 .map(|load| load.egress.as_str())
                 .unwrap_or("");
-            let chrome = report
-                .as_ref()
-                .map(|load| load.chrome_url.replace(' ', "_"))
-                .unwrap_or_default();
             let stored = report
                 .as_ref()
                 .map(|load| load.stored_url.replace(' ', "_"))
                 .unwrap_or_default();
+            let chrome = report
+                .as_ref()
+                .map(|load| load.chrome_url.replace(' ', "_"))
+                .unwrap_or_default();
+            let view = crate::embed::chrome::current_chrome_url().replace(' ', "_");
             let _ = writeln!(
                 writer,
-                "tcp={} tor={} udp={} sticky={} fetches_tcp={} fetches_tor={} egress={} chrome={} stored={} title={}",
+                "tcp={} tor={} udp={} sticky={} fetches_tcp={} fetches_tor={} egress={} chrome={} stored={} view={} title={}",
                 policy.tcp as u8,
                 policy.tor as u8,
                 policy.udp as u8,
@@ -80,6 +81,7 @@ fn handle_client(stream: UnixStream) {
                 egress,
                 chrome,
                 stored,
+                view,
                 title.replace(' ', "_")
             );
             continue;

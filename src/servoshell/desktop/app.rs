@@ -145,7 +145,7 @@ impl App {
         ));
         running_state.create_window(
             platform_window,
-            self.initial_url.as_url().clone(),
+            self.initial_url.clone(),
             self.initial_transport,
             self.initial_socket_path.clone(),
         );
@@ -176,7 +176,7 @@ impl App {
             match command {
                 crate::embed::chrome::ChromeCommand::Navigate(url) => {
                     if let Some(servo_url) = crate::embed::chrome::servo_url_for_navigation(&url) {
-                        webview.load(servo_url.as_url().clone());
+                        webview.load(servo_url);
                     }
                 },
                 crate::embed::chrome::ChromeCommand::Back => {

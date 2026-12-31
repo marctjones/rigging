@@ -29,8 +29,7 @@ pub fn get_default_url(url: Option<&str>) -> (ServoUrl, RequestTransport, Option
     };
 
     let serialized = parsed.serialize();
-    let spelling = serialized.as_str();
-    let Ok(servo_url) = ServoUrl::parse(spelling) else {
+    let Ok(servo_url) = ServoUrl::parse(&serialized) else {
         eprintln!("[Parser] Failed to parse URL");
         return blank_page();
     };
@@ -43,14 +42,39 @@ mod tests {
 
     #[test]
     fn extended_urls_keep_their_original_spelling() {
-        let _ = crate::install_servo_network(crate::Policy::harbor());
         let (url, _, socket) = get_default_url(Some("http::unix///tmp/app.sock/api"));
         assert_eq!(url.as_str(), "http::unix///tmp/app.sock/api");
         assert_eq!(url.host_str(), None);
         assert_eq!(url.path(), "/tmp/app.sock/api");
         assert_eq!(socket, None);
-        let reloaded = servo::ServoUrl::from_url(url.as_url().clone());
-        assert_eq!(reloaded.as_str(), "http::unix///tmp/app.sock/api");
+        assert!(url.as_url().is_none());
+        let loaded = servo::ServoUrl::parse(url.as_str()).unwrap();
+        assert_eq!(loaded.as_str(), "http::unix///tmp/app.sock/api");
+        assert!(!loaded.as_str().contains("extended.rigging.invalid"));
+    }
+
+    #[test]
+    fn pinned_https_keeps_the_stored_pin() {
+        let (url, _, _) = get_default_url(Some("https::tor//example.com/"));
+        assert_eq!(url.as_str(), "https::tor//example.com/");
+        assert_eq!(url.parsed().egress.as_deref(), Some("tor"));
+        assert_eq!(url.standard_str(), "https://example.com/");
+        assert!(!url.as_str().contains("extended.rigging.invalid"));
+    }
+
+    #[test]
+    fn standard_https_stays_unpinned() {
+        let (url, _, _) = get_default_url(Some("https://example.com/"));
+        assert_eq!(url.as_str(), "https://example.com/");
+        assert_eq!(url.parsed().egress, None);
+    }
+
+    #[test]
+    fn relative_join_keeps_a_stored_pin() {
+        let (base, _, _) = get_default_url(Some("http::tcp//127.0.0.1:8765/page-a.html"));
+        let joined = base.join("page-b.html").unwrap();
+        assert_eq!(joined.as_str(), "http::tcp//127.0.0.1:8765/page-b.html");
+        assert_eq!(joined.parsed().egress.as_deref(), Some("tcp"));
     }
 
     #[test]

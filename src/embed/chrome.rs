@@ -110,6 +110,9 @@ pub(crate) fn push_commands(commands: Vec<ChromeCommand>) {
 }
 
 /// Parse a toolbar or control-socket URL without rewriting `about:blank`.
+///
+/// The returned [`servo::ServoUrl`] is the native stored URL. Callers load that
+/// value. They do not round-trip it through a WHATWG view.
 #[cfg(feature = "servo")]
 pub(crate) fn servo_url_for_navigation(url: &str) -> Option<servo::ServoUrl> {
     let trimmed = url.trim();
@@ -118,6 +121,32 @@ pub(crate) fn servo_url_for_navigation(url: &str) -> Option<servo::ServoUrl> {
     }
     let parsed = crate::ParsedUrl::parse(trimmed).ok()?;
     servo::ServoUrl::parse(&parsed.serialize()).ok()
+}
+
+/// Chrome display spelling of the committed load, including the egress used.
+#[cfg(feature = "servo")]
+pub(crate) fn chrome_url_for_view(stored: &str) -> String {
+    let chrome = crate::chrome_url_for_stored(stored);
+    set_current_chrome_url(chrome.clone());
+    chrome
+}
+
+static CURRENT_CHROME_URL: Mutex<String> = Mutex::new(String::new());
+
+#[cfg(feature = "servo")]
+pub(crate) fn set_current_chrome_url(url: String) {
+    *CURRENT_CHROME_URL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = url;
+}
+
+/// Last chrome URL painted for the address bar.
+#[cfg(feature = "servo")]
+pub fn current_chrome_url() -> String {
+    CURRENT_CHROME_URL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 pub(crate) fn take_commands() -> Vec<ChromeCommand> {
@@ -135,4 +164,5 @@ pub(crate) fn clear_host_chrome() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clear();
+    set_current_chrome_url(String::new());
 }

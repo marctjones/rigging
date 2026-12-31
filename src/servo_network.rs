@@ -10,7 +10,6 @@ use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
 use servo::net::network_hook::{self, DataRequest, DataResponse, Network, ParsedUrl, Peer};
-use servo::{ExtendedUrl, ExtendedUrlParser};
 
 use crate::network::RiggingNetwork;
 use crate::policy::Policy;
@@ -122,19 +121,13 @@ impl Network for ServoNetwork {
     }
 }
 
+/// Trust the parsed URL Servo stored, including a pin, userinfo, and an absent host.
 fn request_from_servo(request: DataRequest) -> crate::DataRequest {
-    let parsed_url = crate::ParsedUrl::parse(&request.url).unwrap_or_else(|_| crate::ParsedUrl {
-        original: request.parsed_url.original.clone(),
-        scheme: request.parsed_url.scheme.clone(),
-        egress: None,
-        username: None,
-        password: None,
-        host: request.parsed_url.host.clone(),
-        port: request.parsed_url.port,
-        path: request.parsed_url.path.clone(),
-        query: request.parsed_url.query.clone(),
-        fragment: request.parsed_url.fragment.clone(),
-    });
+    let parsed_url = if request.parsed_url.scheme.is_empty() {
+        crate::ParsedUrl::parse(&request.url).unwrap_or_else(|_| parsed_from_servo(&request.parsed_url))
+    } else {
+        parsed_from_servo(&request.parsed_url)
+    };
     crate::DataRequest {
         url: request.url,
         parsed_url,
@@ -145,18 +138,18 @@ fn request_from_servo(request: DataRequest) -> crate::DataRequest {
 }
 
 fn parsed_from_servo(url: &ParsedUrl) -> crate::ParsedUrl {
-    crate::ParsedUrl::parse(&url.original).unwrap_or_else(|_| crate::ParsedUrl {
+    crate::ParsedUrl {
         original: url.original.clone(),
         scheme: url.scheme.clone(),
-        egress: None,
-        username: None,
-        password: None,
+        egress: url.egress.clone(),
+        username: url.username.clone(),
+        password: url.password.clone(),
         host: url.host.clone(),
         port: url.port,
         path: url.path.clone(),
         query: url.query.clone(),
         fragment: url.fragment.clone(),
-    })
+    }
 }
 
 fn response_to_servo(response: crate::DataResponse) -> DataResponse {
@@ -182,40 +175,11 @@ fn peer_to_servo(peer: crate::Peer) -> Peer {
     }
 }
 
-struct ServoUrlParser;
-
-impl ExtendedUrlParser for ServoUrlParser {
-    fn parse(&self, input: &str) -> Option<ExtendedUrl> {
-        crate::ParsedUrl::parse(input)
-            .ok()
-            .map(extended_from_parsed)
-    }
-
-    fn join(&self, base: &str, input: &str) -> Option<ExtendedUrl> {
-        let base = crate::ParsedUrl::parse(base).ok()?;
-        base.join(input).ok().map(extended_from_parsed)
-    }
-}
-
-fn extended_from_parsed(url: crate::ParsedUrl) -> ExtendedUrl {
-    ExtendedUrl {
-        original: url.serialize(),
-        scheme: url.scheme,
-        host: url.host,
-        port: url.port,
-        path: url.path,
-        query: url.query,
-        fragment: url.fragment,
-    }
-}
-
 /// Install `policy` as the process network.
 ///
 /// Compass and Harbor defaults keep UDP and WebRTC off through that policy.
 /// Leftover dial, DNS, and Tor install APIs are not called.
 pub fn install_servo_network(policy: Policy) -> Result<(), TransportError> {
-    servo::install_extended_url_parser(Arc::new(ServoUrlParser))
-        .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
     let inner = Arc::new(RiggingNetwork::new(policy));
     network_hook::install(Arc::new(ServoNetwork {
         inner: inner.clone(),
@@ -256,4 +220,80 @@ pub fn resolve_link(base: &str, href: &str) -> Result<crate::ResolvedLink, Trans
         ));
     };
     network.resolve_link(base, href)
+}
+
+/// Chrome display spelling for a stored page URL.
+///
+/// The committed-load report supplies the egress actually used. A stored
+/// standard URL is not written into chrome.
+pub fn chrome_url_for_stored(stored: &str) -> String {
+    if stored.is_empty() {
+        return String::new();
+    }
+    if let Some(report) = committed_load() {
+        if report.stored_url == stored {
+            return report.chrome_url;
+        }
+    }
+    let Ok(parsed) = crate::ParsedUrl::parse(stored) else {
+        return stored.to_string();
+    };
+    if let Some(egress) = parsed.egress.as_deref() {
+        return parsed.chrome_display(egress);
+    }
+    parsed.serialize()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stored_parsed_url_keeps_a_pin_when_the_spelling_does_not_reparse() {
+        let stored = ParsedUrl {
+            original: "https::tor//example.com/".into(),
+            scheme: "https".into(),
+            egress: Some("tor".into()),
+            username: Some("user".into()),
+            password: Some("secret".into()),
+            host: Some("example.com".into()),
+            port: None,
+            path: "/".into(),
+            query: None,
+            fragment: None,
+        };
+        let request = DataRequest {
+            url: "not a url".into(),
+            parsed_url: stored,
+            method: "GET".into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        let converted = request_from_servo(request);
+        assert_eq!(converted.parsed_url.egress.as_deref(), Some("tor"));
+        assert_eq!(converted.parsed_url.username.as_deref(), Some("user"));
+        assert_eq!(converted.parsed_url.password.as_deref(), Some("secret"));
+        assert_eq!(converted.parsed_url.host.as_deref(), Some("example.com"));
+    }
+
+    #[test]
+    fn stored_standard_url_stays_unpinned() {
+        let parsed = crate::ParsedUrl::parse("https://example.com/").unwrap();
+        let stored = ParsedUrl {
+            original: parsed.serialize(),
+            scheme: parsed.scheme.clone(),
+            egress: parsed.egress.clone(),
+            username: parsed.username.clone(),
+            password: parsed.password.clone(),
+            host: parsed.host.clone(),
+            port: parsed.port,
+            path: parsed.path.clone(),
+            query: parsed.query.clone(),
+            fragment: parsed.fragment.clone(),
+        };
+        let converted = parsed_from_servo(&stored);
+        assert_eq!(converted.serialize(), "https://example.com/");
+        assert_eq!(converted.egress, None);
+        assert_eq!(converted.chrome_display("tor"), "https::tor//example.com/");
+    }
 }

@@ -44,6 +44,7 @@ use servo::{
     WebViewDelegate,
 };
 use servo::{DeviceIntPoint, DeviceIntSize};
+use servo::ServoUrl;
 use url::Url;
 
 // TODO: Re-enable these modules as they are ported from servoshell
@@ -245,7 +246,7 @@ impl RunningAppState {
     pub(crate) fn create_window(
         self: &Rc<Self>,
         platform_window: Rc<dyn PlatformWindow>,
-        initial_url: Url,
+        initial_url: ServoUrl,
         transport: servo::RequestTransport,
         unix_socket_path: Option<String>,
     ) {
@@ -608,7 +609,7 @@ impl WebViewDelegate for RunningAppState {
         self.window_for_webview_id(webview.id()).set_needs_update();
     }
 
-    fn notify_history_changed(&self, webview: WebView, _entries: Vec<Url>, _current: usize) {
+    fn notify_history_changed(&self, webview: WebView, _entries: Vec<ServoUrl>, _current: usize) {
         self.window_for_webview_id(webview.id()).set_needs_update();
     }
 

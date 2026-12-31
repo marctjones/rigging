@@ -210,10 +210,13 @@ impl Window {
         let webview = window.active_webview();
         let policy = crate::current_policy().unwrap_or_else(crate::Policy::compass);
         ChromeView {
-            url: webview
-                .as_ref()
-                .and_then(|webview| webview.url().map(|url| url.to_string()))
-                .unwrap_or_default(),
+            url: {
+                let stored = webview
+                    .as_ref()
+                    .and_then(|webview| webview.url().map(|url| url.as_str().to_string()))
+                    .unwrap_or_default();
+                chrome::chrome_url_for_view(&stored)
+            },
             title: webview
                 .as_ref()
                 .and_then(|webview| webview.page_title().map(|title| title.to_string()))
@@ -241,7 +244,7 @@ impl Window {
             match command {
                 ChromeCommand::Navigate(url) => {
                     if let Some(servo_url) = chrome::servo_url_for_navigation(&url) {
-                        webview.load(servo_url.as_url().clone());
+                        webview.load(servo_url);
                     }
                 },
                 ChromeCommand::Back => {

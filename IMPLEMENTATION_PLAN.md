@@ -8,12 +8,12 @@ Rigging's distinct feature is embedded extended transports and the extended URL 
 
 | Tree | Commit |
 | --- | --- |
-| Rigging `main` | `700dff8` |
-| Servo fork `develop` | `acbcc0c3` |
+| Rigging `main` | pins Servo `01648be6` |
+| Servo fork `develop` | `01648be6` |
 | Compass `main` | `840cb1f`, still pins Rigging `ee880af` |
 | Harbor `main` | `acff58c`, still pins Rigging `87c5679` |
 
-`rigging-contract` holds `ParsedUrl`, `DataRequest`, `DataResponse`, `Network`, and `Peer`. The fork depends on that crate. Cargo git-depends on `marctjones/servo` `acbcc0c3`. There is no `/home/marc/servo` path and no patch script.
+`rigging-contract` holds `ParsedUrl`, `DataRequest`, `DataResponse`, `Network`, and `Peer`. The fork depends on that crate. Cargo git-depends on `marctjones/servo` `01648be6`. There is no `/home/marc/servo` path and no patch script.
 
 ## Architecture review, 31 Dec 2026
 

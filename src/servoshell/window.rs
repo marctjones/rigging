@@ -15,7 +15,7 @@ use servo::{
     InputEventResult, MediaSessionEvent, PermissionRequest, RenderingContext, ScreenGeometry,
     WebView, WebViewBuilder, WebViewId,
 };
-use url::Url;
+use servo::ServoUrl;
 
 use crate::servoshell::running_app_state::{RunningAppState, WebViewCollection};
 
@@ -77,7 +77,7 @@ impl ServoShellWindow {
     pub(crate) fn create_and_activate_toplevel_webview(
         &self,
         state: Rc<RunningAppState>,
-        url: Url,
+        url: ServoUrl,
         transport: servo::RequestTransport,
         unix_socket_path: Option<String>,
     ) -> WebView {
@@ -95,7 +95,7 @@ impl ServoShellWindow {
     pub(crate) fn create_toplevel_webview(
         &self,
         state: Rc<RunningAppState>,
-        url: Url,
+        url: ServoUrl,
         transport: servo::RequestTransport,
         unix_socket_path: Option<String>,
     ) -> WebView {

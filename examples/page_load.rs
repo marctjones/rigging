@@ -10,8 +10,19 @@ use std::env;
 use std::path::PathBuf;
 use std::process;
 
-use rigging::embed::{BrowserBuilder, BrowserConfig};
+use rigging::embed::{BrowserBuilder, BrowserConfig, ChromeCommand, ChromeView, HostChrome};
 use rigging::{Policy, Transport};
+
+struct AddressBar;
+
+impl HostChrome for AddressBar {
+    fn draw(&mut self, ui: &mut rigging::egui::Ui, view: &ChromeView) -> Vec<ChromeCommand> {
+        ui.horizontal(|ui| {
+            ui.label(&view.url);
+        });
+        Vec::new()
+    }
+}
 
 fn main() {
     let mut url = None;
@@ -69,6 +80,9 @@ fn main() {
     }
 
     let mut builder = BrowserBuilder::new().config(config);
+    if headed {
+        builder = builder.host_chrome(Box::new(AddressBar));
+    }
     if let Some(path) = control_socket {
         builder = builder.control_socket(path);
     }
@@ -97,14 +111,12 @@ fn main() {
         .as_ref()
         .map(|load| load.egress.as_str())
         .unwrap_or("");
-    let chrome = report_load
-        .as_ref()
-        .map(|load| load.chrome_url.replace(' ', "_"))
-        .unwrap_or_default();
     let stored = report_load
         .as_ref()
-        .map(|load| load.stored_url.replace(' ', "_"))
+        .map(|load| load.stored_url.clone())
         .unwrap_or_default();
+    let chrome = rigging::chrome_url_for_stored(&stored).replace(' ', "_");
+    let stored = stored.replace(' ', "_");
     let line = format!(
         "tcp={} tor={} unix={} pipe={} file={} udp={} egress={} chrome={} stored={} title={} screenshot={}",
         counts.tcp,
