@@ -1,0 +1,123 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! Host toolbar composited above the Servo page.
+
+use std::rc::Rc;
+
+use egui_glow::{CallbackFn, EguiGlow};
+use euclid::{Point2D, Rect, Size2D};
+use servo::{OffscreenRenderingContext, RenderingContext, WebView};
+use winit::event::WindowEvent;
+use winit::event_loop::ActiveEventLoop;
+use winit::window::Window;
+
+use crate::embed::chrome::{self, ChromeCommand, ChromeView};
+
+pub(crate) struct HostGui {
+    context: EguiGlow,
+    rendering_context: Rc<OffscreenRenderingContext>,
+    toolbar_height: f32,
+}
+
+impl HostGui {
+    pub(crate) fn new(
+        winit_window: &Window,
+        event_loop: &ActiveEventLoop,
+        rendering_context: Rc<OffscreenRenderingContext>,
+    ) -> Self {
+        rendering_context
+            .make_current()
+            .expect("Could not make window RenderingContext current");
+        let context = EguiGlow::new(
+            event_loop,
+            rendering_context.glow_gl_api(),
+            None,
+            None,
+            false,
+        );
+        Self {
+            context,
+            rendering_context,
+            toolbar_height: chrome::host_toolbar_height(),
+        }
+    }
+
+    pub(crate) fn toolbar_height(&self) -> f32 {
+        self.toolbar_height
+    }
+
+    pub(crate) fn on_window_event(
+        &mut self,
+        winit_window: &Window,
+        event: &WindowEvent,
+    ) -> egui_winit::EventResponse {
+        self.context.on_window_event(winit_window, event)
+    }
+
+    pub(crate) fn wants_keyboard(&self) -> bool {
+        self.context.egui_ctx.egui_wants_keyboard_input()
+    }
+
+    pub(crate) fn update_and_paint(
+        &mut self,
+        winit_window: &Window,
+        webview: Option<WebView>,
+        view: &ChromeView,
+    ) -> Vec<ChromeCommand> {
+        self.rendering_context
+            .make_current()
+            .expect("Could not make RenderingContext current");
+
+        let mut commands = Vec::new();
+        let rendering_context = self.rendering_context.clone();
+        let toolbar_height = &mut self.toolbar_height;
+        self.context.run(winit_window, |ctx| {
+            let frame = egui::Frame::default()
+                .fill(ctx.style().visuals.window_fill)
+                .inner_margin(6.0);
+            let outer = egui::Panel::top("host-toolbar")
+                .frame(frame)
+                .show_inside(ctx, |ui| {
+                    commands = chrome::draw_host_chrome(ui, view);
+                });
+            *toolbar_height = outer.response.rect.max.y;
+
+            let webview_rect = ctx.available_rect_before_wrap();
+            let scale = ctx.pixels_per_point();
+            let size = Size2D::new(webview_rect.width(), webview_rect.height()) * scale;
+            if let Some(webview) = webview.as_ref() {
+                if size != webview.size() {
+                    webview.resize(winit::dpi::PhysicalSize::new(
+                        size.width.max(1.0) as u32,
+                        size.height.max(1.0) as u32,
+                    ));
+                }
+                rendering_context.make_current().ok();
+                rendering_context.prepare_for_rendering();
+                webview.paint();
+            }
+
+            if let Some(render_to_parent) = rendering_context.render_to_parent_callback() {
+                ctx.layer_painter(egui::LayerId::background())
+                    .add(egui::PaintCallback {
+                        rect: webview_rect,
+                        callback: std::sync::Arc::new(CallbackFn::new(move |info, painter| {
+                            let clip = info.viewport_in_pixels();
+                            let rect_in_parent = Rect::new(
+                                Point2D::new(clip.left_px, clip.from_bottom_px),
+                                Size2D::new(clip.width_px, clip.height_px),
+                            );
+                            render_to_parent(painter.gl(), rect_in_parent);
+                        })),
+                    });
+            }
+        });
+
+        self.rendering_context.parent_context().prepare_for_rendering();
+        self.context.paint(winit_window);
+        self.rendering_context.parent_context().present();
+        commands
+    }
+}

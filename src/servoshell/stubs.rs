@@ -49,6 +49,8 @@ pub struct ServoShellPreferences {
     pub userscripts_directory: Option<std::path::PathBuf>,
     /// Enable custom connector (for transport-aware URLs)
     pub use_custom_connector: bool,
+    /// Window title. Compass sets this to Compass.
+    pub window_title: Option<String>,
 }
 
 impl Default for ServoShellPreferences {
@@ -66,6 +68,7 @@ impl Default for ServoShellPreferences {
             screen_size_override: None,
             userscripts_directory: None,
             use_custom_connector: false,
+            window_title: None,
         }
     }
 }

@@ -106,7 +106,7 @@ pub mod embed;
 pub mod servoshell;
 
 // Transport layer re-exports
-pub use network::{egress_counts, EgressCounts, RiggingNetwork};
+pub use network::{egress_counts, reset_egress_counts, EgressCounts, RiggingNetwork};
 pub use policy::{select_egress, Policy};
 pub use rigging_contract::{
     DataRequest, DataResponse, FileBody, NetError, Network, ParsedUrl, Peer, WebSocket,
@@ -115,10 +115,14 @@ pub use transport_url::TransportUrl;
 pub use types::{Transport, TransportChain, TransportError};
 
 #[cfg(feature = "servo")]
-pub use servo_network::install_servo_network;
+pub use servo_network::{current_policy, install_servo_network, set_policy};
 
 #[cfg(feature = "unix")]
 pub use unix_connector::UnixConnector;
 
 // Embedding API re-exports (for convenience)
 pub use embed::{BrowserBuilder, BrowserConfig, BrowserEvent, EmbedError, is_browser_available};
+#[cfg(feature = "servo")]
+pub use embed::{ChromeCommand, ChromeView, HostChrome};
+#[cfg(feature = "servo")]
+pub use egui;

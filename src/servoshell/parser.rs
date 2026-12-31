@@ -28,7 +28,15 @@ pub fn get_default_url(url: Option<&str>) -> (ServoUrl, RequestTransport, Option
         return blank_page();
     };
 
-    let Ok(servo_url) = ServoUrl::parse(&parsed.serialize()) else {
+    // `about:blank` is a cannot-be-a-base URL. Serializing it through the
+    // extended parser would rewrite it to `about://blank`, which Servo rejects.
+    let serialized = parsed.serialize();
+    let spelling = if parsed.scheme == "about" {
+        url_str
+    } else {
+        serialized.as_str()
+    };
+    let Ok(servo_url) = ServoUrl::parse(spelling) else {
         eprintln!("[Parser] Failed to parse URL");
         return blank_page();
     };
@@ -55,6 +63,13 @@ mod tests {
     fn ordinary_https_keeps_its_host() {
         let (https, _, _) = get_default_url(Some("https://example.com/"));
         assert_eq!(https.host_str(), Some("example.com"));
+    }
+
+    #[test]
+    fn about_blank_keeps_its_spelling() {
+        let (url, _, socket) = get_default_url(Some("about:blank"));
+        assert_eq!(url.as_str(), "about:blank");
+        assert_eq!(socket, None);
     }
 
     #[test]

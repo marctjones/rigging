@@ -612,7 +612,10 @@ impl WebViewDelegate for RunningAppState {
         self.window_for_webview_id(webview.id()).set_needs_update();
     }
 
-    fn notify_page_title_changed(&self, webview: WebView, _: Option<String>) {
+    fn notify_page_title_changed(&self, webview: WebView, title: Option<String>) {
+        if let Some(title) = title.or_else(|| webview.page_title()) {
+            crate::embed::chrome::set_current_title(title);
+        }
         self.window_for_webview_id(webview.id()).set_needs_update();
     }
 

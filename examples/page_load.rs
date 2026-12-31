@@ -1,4 +1,5 @@
 //! Headless page load used by the repeatable Compass, Harbor, TCP, and closed checks.
+//! A headed window with `--control-socket` stays open so a live TCP switch can be tested.
 //!
 //! ```text
 //! cargo run --example page_load --features servo,tor -- \
@@ -10,13 +11,15 @@ use std::path::PathBuf;
 use std::process;
 
 use rigging::embed::{BrowserBuilder, BrowserConfig};
-use rigging::Transport;
+use rigging::{Policy, Transport};
 
 fn main() {
     let mut url = None;
     let mut policy = String::from("compass");
     let mut screenshot = None;
     let mut report = None;
+    let mut headed = false;
+    let mut control_socket = None;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -24,6 +27,8 @@ fn main() {
             "--policy" => policy = args.next().unwrap_or(policy),
             "--screenshot" => screenshot = args.next().map(PathBuf::from),
             "--report" => report = args.next().map(PathBuf::from),
+            "--headed" => headed = true,
+            "--control-socket" => control_socket = args.next().map(PathBuf::from),
             other => {
                 eprintln!("unknown argument {other}");
                 process::exit(2);
@@ -35,39 +40,54 @@ fn main() {
         eprintln!("--url is required");
         process::exit(2);
     };
-    let Some(screenshot) = screenshot else {
+    if !headed && screenshot.is_none() {
         eprintln!("--screenshot is required");
         process::exit(2);
-    };
+    }
 
-    let mut config = BrowserConfig::new(url)
-        .with_size(800, 600)
-        .with_screenshot(&screenshot);
+    let mut config = BrowserConfig::new(url).with_size(800, 600);
+    if let Some(path) = &screenshot {
+        config = config.with_screenshot(path);
+    } else if headed {
+        config = config.with_headless(false);
+    }
     match policy.as_str() {
         "compass" => {}
         "harbor" => config = config.unix_only(),
         "tcp" => config = config.with_transport_restriction(vec![Transport::Tcp]),
+        "tcp-tor" => {
+            let mut both = Policy::compass();
+            both.tcp = true;
+            config = config.with_policy(both);
+        }
         "closed" => config = config.with_transport_restriction(Vec::new()),
         _ => {
-            eprintln!("--policy must be compass, harbor, tcp, or closed");
+            eprintln!("--policy must be compass, harbor, tcp, tcp-tor, or closed");
             process::exit(2);
         }
     }
 
-    if let Err(error) = BrowserBuilder::new().config(config).run() {
+    let mut builder = BrowserBuilder::new().config(config);
+    if let Some(path) = control_socket {
+        builder = builder.control_socket(path);
+    }
+    if let Err(error) = builder.run() {
         eprintln!("page load failed: {error}");
         process::exit(1);
     }
 
     let counts = rigging::egress_counts();
-    let title_path = screenshot.with_file_name(format!(
-        "{}.title",
-        screenshot
-            .file_name()
-            .map(|name| name.to_string_lossy())
-            .unwrap_or_default()
-    ));
-    let title = std::fs::read_to_string(&title_path)
+    let title = screenshot
+        .as_ref()
+        .and_then(|path| {
+            let title_path = path.with_file_name(format!(
+                "{}.title",
+                path.file_name()
+                    .map(|name| name.to_string_lossy())
+                    .unwrap_or_default()
+            ));
+            std::fs::read_to_string(title_path).ok()
+        })
         .unwrap_or_default()
         .trim()
         .replace(' ', "_");
@@ -78,7 +98,10 @@ fn main() {
         counts.unix,
         counts.file,
         title,
-        screenshot.display()
+        screenshot
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default()
     );
     println!("{line}");
     if let Some(report) = report {
@@ -87,8 +110,10 @@ fn main() {
             process::exit(1);
         }
     }
-    if !screenshot.is_file() {
-        eprintln!("screenshot was not written");
-        process::exit(1);
+    if let Some(screenshot) = screenshot {
+        if !screenshot.is_file() {
+            eprintln!("screenshot was not written");
+            process::exit(1);
+        }
     }
 }

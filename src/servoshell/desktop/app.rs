@@ -152,7 +152,48 @@ impl App {
         info!("   ✓ Window created with initial URL");
 
         self.state = AppState::Running(running_state);
+        if let Some(path) = crate::embed::chrome::take_control_socket() {
+            crate::servoshell::control::start_control_socket(&path);
+        }
         info!("✅ Application initialization complete!");
+    }
+
+    fn apply_host_commands(&self) {
+        let AppState::Running(state) = &self.state else {
+            return;
+        };
+        let commands = crate::embed::chrome::take_commands();
+        if commands.is_empty() {
+            return;
+        }
+        let Some(window) = state.windows().values().next().cloned() else {
+            return;
+        };
+        let Some(webview) = window.active_webview() else {
+            return;
+        };
+        for command in commands {
+            match command {
+                crate::embed::chrome::ChromeCommand::Navigate(url) => {
+                    if let Some(servo_url) = crate::embed::chrome::servo_url_for_navigation(&url) {
+                        webview.load(servo_url.as_url().clone());
+                    }
+                },
+                crate::embed::chrome::ChromeCommand::Back => {
+                    webview.go_back(1);
+                },
+                crate::embed::chrome::ChromeCommand::Reload => webview.reload(),
+                crate::embed::chrome::ChromeCommand::SetTcp(on) => {
+                    let mut policy = crate::current_policy().unwrap_or_else(crate::Policy::compass);
+                    policy.tcp = on;
+                    let _ = crate::set_policy(policy);
+                    crate::reset_egress_counts();
+                    webview.reload();
+                },
+                crate::embed::chrome::ChromeCommand::Quit => window.schedule_close(),
+            }
+        }
+        window.platform_window().request_repaint(&window);
     }
 
     fn create_platform_window(
@@ -269,6 +310,8 @@ impl ApplicationHandler<AppEvent> for App {
             event_loop.exit();
             return;
         }
+
+        self.apply_host_commands();
 
         // Request redraws for all windows to keep rendering continuously
         if let AppState::Running(state) = &self.state {

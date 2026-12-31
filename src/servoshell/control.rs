@@ -1,0 +1,96 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! Line-oriented control socket for a running window.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::thread;
+
+use crate::embed::chrome::{self, ChromeCommand};
+
+pub(crate) fn start_control_socket(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    let listener = match UnixListener::bind(path) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("control socket bind failed: {error}");
+            return;
+        },
+    };
+    if let Err(error) = listener.set_nonblocking(true) {
+        eprintln!("control socket nonblocking failed: {error}");
+        return;
+    }
+    thread::spawn(move || {
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => handle_client(stream),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(std::time::Duration::from_millis(20));
+                },
+                Err(_) => break,
+            }
+        }
+    });
+}
+
+fn handle_client(stream: UnixStream) {
+    let mut writer = match stream.try_clone() {
+        Ok(writer) => writer,
+        Err(_) => return,
+    };
+    let reader = BufReader::new(stream);
+    for line in reader.lines() {
+        let Ok(line) = line else {
+            break;
+        };
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == "status" {
+            let policy = crate::current_policy().unwrap_or_else(crate::Policy::compass);
+            let counts = crate::egress_counts();
+            let title = crate::embed::chrome::current_title();
+            let _ = writeln!(
+                writer,
+                "tcp={} tor={} udp={} fetches_tcp={} fetches_tor={} title={}",
+                policy.tcp as u8,
+                policy.tor as u8,
+                policy.udp as u8,
+                counts.tcp,
+                counts.tor,
+                title.replace(' ', "_")
+            );
+            continue;
+        }
+        if line == "reset" {
+            crate::reset_egress_counts();
+            let _ = writeln!(writer, "ok");
+            continue;
+        }
+        if let Some(command) = parse_command(line) {
+            chrome::push_commands(vec![command]);
+            let _ = writeln!(writer, "ok");
+        } else {
+            let _ = writeln!(writer, "error unknown command");
+        }
+    }
+}
+
+fn parse_command(line: &str) -> Option<ChromeCommand> {
+    if let Some(url) = line.strip_prefix("navigate ") {
+        return Some(ChromeCommand::Navigate(url.trim().to_string()));
+    }
+    match line {
+        "back" => Some(ChromeCommand::Back),
+        "reload" => Some(ChromeCommand::Reload),
+        "tcp on" => Some(ChromeCommand::SetTcp(true)),
+        "tcp off" => Some(ChromeCommand::SetTcp(false)),
+        "quit" => Some(ChromeCommand::Quit),
+        _ => None,
+    }
+}

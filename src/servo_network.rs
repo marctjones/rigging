@@ -7,7 +7,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use servo::net::network_hook::{self, DataRequest, DataResponse, Network, Peer};
 use servo::{ExtendedUrl, ExtendedUrlParser};
@@ -17,8 +17,10 @@ use crate::policy::Policy;
 use crate::types::TransportError;
 
 struct ServoNetwork {
-    inner: RiggingNetwork,
+    inner: Arc<RiggingNetwork>,
 }
+
+static INSTALLED_NETWORK: OnceLock<Arc<RiggingNetwork>> = OnceLock::new();
 
 impl Network for ServoNetwork {
     fn fetch(
@@ -138,8 +140,27 @@ fn extended_from_parsed(url: crate::ParsedUrl) -> ExtendedUrl {
 pub fn install_servo_network(policy: Policy) -> Result<(), TransportError> {
     servo::install_extended_url_parser(Arc::new(ServoUrlParser))
         .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+    let inner = Arc::new(RiggingNetwork::new(policy));
     network_hook::install(Arc::new(ServoNetwork {
-        inner: RiggingNetwork::new(policy),
+        inner: inner.clone(),
     }))
-    .map_err(|error| TransportError::ConnectionFailed(error.to_string()))
+    .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+    let _ = INSTALLED_NETWORK.set(inner);
+    Ok(())
+}
+
+/// Policy of the process network, if it is installed.
+pub fn current_policy() -> Option<Policy> {
+    INSTALLED_NETWORK.get().map(|network| network.policy())
+}
+
+/// Change the policy of a running window. The next fetch uses `policy`.
+pub fn set_policy(policy: Policy) -> Result<(), TransportError> {
+    let Some(network) = INSTALLED_NETWORK.get() else {
+        return Err(TransportError::ConnectionFailed(
+            "Rigging network is not installed".into(),
+        ));
+    };
+    network.set_policy(policy);
+    Ok(())
 }

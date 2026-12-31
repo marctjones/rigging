@@ -120,7 +120,7 @@ Transport URL parsing works with the default features. Embedding Servo needs `--
 
 **Harbor** runs local apps. Page loads stay on transports that are not TCP, UDP, or IP. The usual URL is `http::unix///tmp/app.sock/`. Harbor calls `BrowserBuilder` and `BrowserConfig::unix_only()`.
 
-**Compass** is the privacy browser. The user can turn individual transports off. TCP or UDP turned off stays hard off: no silent fallback. Compass chrome stays in Compass.
+**Compass** is the privacy browser. The user can turn individual transports off. TCP or UDP turned off stays hard off: no silent fallback. Compass chrome stays in Compass. A headed window can install host chrome through `BrowserBuilder::host_chrome`. `set_policy` changes TCP in that open window. The next fetch uses the new policy.
 
 ## Corsair
 

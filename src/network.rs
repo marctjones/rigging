@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
@@ -33,6 +33,14 @@ pub struct EgressCounts {
     pub file: usize,
 }
 
+/// Clear the fetch counts. A live TCP switch uses this before the next load.
+pub fn reset_egress_counts() {
+    TCP_FETCHES.store(0, Ordering::SeqCst);
+    TOR_FETCHES.store(0, Ordering::SeqCst);
+    UNIX_FETCHES.store(0, Ordering::SeqCst);
+    FILE_READS.store(0, Ordering::SeqCst);
+}
+
 /// Return the fetch counts recorded since the last reset.
 pub fn egress_counts() -> EgressCounts {
     EgressCounts {
@@ -56,7 +64,7 @@ fn record_egress(egress: &str) {
 
 /// Process network installed into Servo.
 pub struct RiggingNetwork {
-    policy: Policy,
+    policy: RwLock<Policy>,
     #[cfg(feature = "tor")]
     tor: crate::tor_connector::TorConnector,
 }
@@ -64,19 +72,35 @@ pub struct RiggingNetwork {
 impl RiggingNetwork {
     pub fn new(policy: Policy) -> Self {
         Self {
-            policy,
+            policy: RwLock::new(policy),
             #[cfg(feature = "tor")]
             tor: crate::tor_connector::TorConnector::new(),
         }
     }
 
-    pub fn policy(&self) -> &Policy {
-        &self.policy
+    /// Snapshot of the policy in force for the next fetch.
+    pub fn policy(&self) -> Policy {
+        self.policy
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Replace the policy of a running process. The next fetch uses `policy`.
+    pub fn set_policy(&self, policy: Policy) {
+        *self
+            .policy
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = policy;
     }
 
     pub async fn fetch(&self, request: DataRequest) -> Result<DataResponse, TransportError> {
         let url = ParsedUrl::parse(&request.url)?;
-        let egress = select_egress(&url, &self.policy)?;
+        if is_about_blank(&request.url, &url) {
+            return Ok(about_blank_response(&request.url));
+        }
+        let policy = self.policy();
+        let egress = select_egress(&url, &policy)?;
         record_egress(&egress);
         log::info!("fetch used {egress} {}", request.method);
         match egress.as_str() {
@@ -98,7 +122,7 @@ impl RiggingNetwork {
                 "file read requires a file URL".into(),
             ));
         }
-        select_egress(&parsed, &self.policy)?;
+        select_egress(&parsed, &self.policy())?;
         self.read_file(&parsed).await
     }
 
@@ -160,7 +184,7 @@ impl RiggingNetwork {
             .as_deref()
             .ok_or_else(|| TransportError::ConnectionFailed("TCP egress needs a host".into()))?;
         let port = port_for(url);
-        let stream = connect_tcp(host, port, self.policy.udp).await?;
+        let stream = connect_tcp(host, port, self.policy().udp).await?;
         let peer_addr = stream.peer_addr().ok();
         let path_and_query = path_and_query(&url.path, url.query.as_deref());
         let tls = url.scheme == "https" || url.scheme == "wss";
@@ -253,12 +277,13 @@ impl RiggingNetwork {
 
     /// UDP stays refused until Rigging implements it.
     pub fn udp_allowed(&self) -> bool {
-        self.policy.udp
+        self.policy().udp
     }
 
     /// WebRTC stays refused while UDP is off, and until Rigging implements it.
     pub fn webrtc_allowed(&self) -> bool {
-        self.policy.webrtc && self.policy.udp
+        let policy = self.policy();
+        policy.webrtc && policy.udp
     }
 
     /// WebSockets fail closed until the Servo hook can open them through Rigging.
@@ -267,7 +292,7 @@ impl RiggingNetwork {
         request: DataRequest,
     ) -> Result<WebSocket, TransportError> {
         let url = ParsedUrl::parse(&request.url)?;
-        select_egress(&url, &self.policy)?;
+        select_egress(&url, &self.policy())?;
         Err(TransportError::NotAvailable(
             "WebSocket is not available".into(),
         ))
@@ -361,6 +386,30 @@ fn unix_peer(stream: &tokio::net::UnixStream, socket: &Path) -> Peer {
         peer.unix_pid = cred.pid().map(|pid| pid as u32);
     }
     peer
+}
+
+fn is_about_blank(raw: &str, url: &ParsedUrl) -> bool {
+    let raw = raw.trim();
+    raw == "about:blank"
+        || raw == "about://blank"
+        || raw == "about://blank/"
+        || (url.scheme == "about"
+            && (url.host.as_deref() == Some("blank")
+                || matches!(url.path.as_str(), "blank" | "/blank")))
+}
+
+fn about_blank_response(url: &str) -> DataResponse {
+    let body = b"<!DOCTYPE html><html><head><title>Compass</title></head><body></body></html>";
+    DataResponse {
+        url: url.to_string(),
+        status: 200,
+        headers: vec![
+            ("Content-Type".into(), b"text/html".to_vec()),
+            ("Content-Length".into(), body.len().to_string().into_bytes()),
+        ],
+        body: body.to_vec(),
+        peer: Peer::absent(),
+    }
 }
 
 fn finish(url: &ParsedUrl, response: HttpResponse, peer: Peer) -> DataResponse {
@@ -655,5 +704,61 @@ mod tests {
         assert!(
             error.to_string().contains("no egress") || error.to_string().contains("not loaded")
         );
+    }
+
+    #[tokio::test]
+    async fn about_blank_loads_without_tcp_or_tor() {
+        reset_egress_counts();
+        let network = RiggingNetwork::new(Policy::compass());
+        for url in ["about:blank", "about://blank"] {
+            let response = network
+                .fetch(DataRequest {
+                    url: url.into(),
+                    method: "GET".into(),
+                    headers: vec![],
+                    body: vec![],
+                })
+                .await
+                .unwrap();
+            assert_eq!(response.status, 200);
+            assert!(response.body.starts_with(b"<!DOCTYPE html>"));
+        }
+        let counts = egress_counts();
+        assert_eq!(counts.tcp, 0);
+        assert_eq!(counts.tor, 0);
+    }
+
+    #[test]
+    fn live_policy_change_turns_tcp_off_and_on() {
+        let network = RiggingNetwork::new(Policy::compass());
+        assert!(!network.policy().tcp);
+        let mut tcp_on = Policy::compass();
+        tcp_on.tcp = true;
+        network.set_policy(tcp_on);
+        assert!(network.policy().tcp);
+        assert!(network.policy().tor);
+        assert_eq!(
+            select_egress(
+                &ParsedUrl::parse("https://example.com/").unwrap(),
+                &network.policy()
+            )
+            .unwrap(),
+            "tcp"
+        );
+        network.set_policy(Policy::compass());
+        assert!(!network.policy().tcp);
+        assert_eq!(
+            select_egress(
+                &ParsedUrl::parse("https://example.com/").unwrap(),
+                &network.policy()
+            )
+            .unwrap(),
+            "tor"
+        );
+        assert!(select_egress(
+            &ParsedUrl::parse("https::tcp//example.com/").unwrap(),
+            &network.policy()
+        )
+        .is_err());
     }
 }

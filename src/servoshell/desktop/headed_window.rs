@@ -7,24 +7,28 @@
 //! Extracted from servoshell's headed_window.rs with browser chrome removed.
 //! No egui, no dialogs, no toolbar - just window + webrender + input handling.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use euclid::{Point2D, Scale, Size2D};
+use euclid::{Point2D, Rect, Scale, Size2D};
 use log::{info, trace};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use servo::{
     Cursor, DeviceIndependentIntRect, DeviceIndependentPixel, DeviceIntPoint, DeviceIntRect,
-    DeviceIntSize, DevicePixel, OffscreenRenderingContext, RenderingContext, ScreenGeometry,
-    WebView, WindowRenderingContext, convert_rect_to_css_pixel,
+    DeviceIntSize, DevicePixel, InputEvent, MouseButton as ServoMouseButton, MouseButtonAction,
+    MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, OffscreenRenderingContext,
+    RenderingContext, ScreenGeometry, WebView, WindowRenderingContext, convert_rect_to_css_pixel,
 };
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use winit::event::WindowEvent;
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::ModifiersState;
 #[cfg(target_os = "linux")]
 use winit::platform::wayland::WindowAttributesExtWayland;
 
+use super::host_gui::HostGui;
+use super::keyutils::keyboard_event_from_winit;
+use crate::embed::chrome::{self, ChromeCommand, ChromeView};
 use crate::servoshell::stubs::ServoShellPreferences;
 use crate::servoshell::running_app_state::RunningAppState;
 use crate::servoshell::window::{MIN_WINDOW_INNER_SIZE, PlatformWindow, ServoShellWindow, ServoShellWindowId};
@@ -56,6 +60,9 @@ pub struct Window {
     /// Window's direct rendering context
     window_rendering_context: Rc<WindowRenderingContext>,
     webview_relative_mouse_point: Cell<Point2D<f32, DevicePixel>>,
+    last_mouse_position: Cell<Option<PhysicalPosition<f64>>>,
+    host_gui: Option<RefCell<HostGui>>,
+    window_title: String,
 }
 
 #[allow(dead_code)] // Some methods unused but preserved from servoshell API
@@ -69,8 +76,12 @@ impl Window {
         let inner_size = servoshell_preferences.initial_window_size;
         trace!("Window size: {}x{}", inner_size.width, inner_size.height);
 
+        let window_title = servoshell_preferences
+            .window_title
+            .clone()
+            .unwrap_or_else(|| INITIAL_WINDOW_TITLE.to_string());
         let window_attr = winit::window::Window::default_attributes()
-            .with_title(INITIAL_WINDOW_TITLE.to_string())
+            .with_title(window_title.clone())
             .with_decorations(true) // Always show decorations in Rigging
             .with_inner_size(LogicalSize::new(inner_size.width, inner_size.height))
             .with_min_inner_size(LogicalSize::new(
@@ -128,7 +139,21 @@ impl Window {
                 .expect("Could not create WindowRenderingContext"),
         );
 
-        let rendering_context = Rc::new(window_rendering_context.offscreen_context(inner_size));
+        let toolbar = chrome::host_toolbar_height();
+        let scale = winit_window.scale_factor() as f32;
+        let toolbar_px = (toolbar * scale).round() as u32;
+        let webview_size = PhysicalSize::new(
+            inner_size.width.max(1),
+            inner_size.height.saturating_sub(toolbar_px).max(1),
+        );
+        let rendering_context = Rc::new(window_rendering_context.offscreen_context(webview_size));
+        let host_gui = chrome::host_chrome_installed().then(|| {
+            RefCell::new(HostGui::new(
+                &winit_window,
+                event_loop,
+                rendering_context.clone(),
+            ))
+        });
 
         info!("Window created successfully");
 
@@ -143,6 +168,9 @@ impl Window {
             rendering_context,
             window_rendering_context,
             webview_relative_mouse_point: Cell::new(Point2D::zero()),
+            last_mouse_position: Cell::new(None),
+            host_gui,
+            window_title,
         });
 
         // Show window after all setup is complete
@@ -157,8 +185,79 @@ impl Window {
     }
 
     fn toolbar_height(&self) -> f32 {
-        // No toolbar in Rigging
-        0.0
+        self.host_gui
+            .as_ref()
+            .map(|gui| gui.borrow().toolbar_height())
+            .unwrap_or(0.0)
+    }
+
+    fn blit_webview_to_window(&self) {
+        self.rendering_context.make_current().ok();
+        self.window_rendering_context.prepare_for_rendering();
+        if let Some(callback) = self.rendering_context.render_to_parent_callback() {
+            let size = self.rendering_context.size();
+            let window = self.window_rendering_context.size();
+            let target = Rect::new(
+                Point2D::new(0, window.height as i32 - size.height as i32),
+                Size2D::new(size.width as i32, size.height as i32),
+            );
+            callback(&self.rendering_context.glow_gl_api(), target);
+        }
+        self.window_rendering_context.present();
+    }
+
+    fn chrome_view(&self, window: &ServoShellWindow) -> ChromeView {
+        let webview = window.active_webview();
+        let policy = crate::current_policy().unwrap_or_else(crate::Policy::compass);
+        ChromeView {
+            url: webview
+                .as_ref()
+                .and_then(|webview| webview.url().map(|url| url.to_string()))
+                .unwrap_or_default(),
+            title: webview
+                .as_ref()
+                .and_then(|webview| webview.page_title().map(|title| title.to_string()))
+                .unwrap_or_else(|| self.window_title.clone()),
+            tcp: policy.tcp,
+            tor: policy.tor,
+            can_go_back: webview
+                .as_ref()
+                .map(|webview| webview.can_go_back())
+                .unwrap_or(false),
+        }
+    }
+
+    fn apply_commands(&self, window: &ServoShellWindow, commands: Vec<ChromeCommand>) {
+        let Some(webview) = window.active_webview() else {
+            if commands
+                .iter()
+                .any(|command| matches!(command, ChromeCommand::Quit))
+            {
+                window.schedule_close();
+            }
+            return;
+        };
+        for command in commands {
+            match command {
+                ChromeCommand::Navigate(url) => {
+                    if let Some(servo_url) = chrome::servo_url_for_navigation(&url) {
+                        webview.load(servo_url.as_url().clone());
+                    }
+                },
+                ChromeCommand::Back => {
+                    webview.go_back(1);
+                },
+                ChromeCommand::Reload => webview.reload(),
+                ChromeCommand::SetTcp(on) => {
+                    let mut policy = crate::current_policy().unwrap_or_else(crate::Policy::compass);
+                    policy.tcp = on;
+                    let _ = crate::set_policy(policy);
+                    crate::reset_egress_counts();
+                    webview.reload();
+                },
+                ChromeCommand::Quit => window.schedule_close(),
+            }
+        }
     }
 
     pub(crate) fn rendering_context(&self) -> Rc<OffscreenRenderingContext> {
@@ -168,12 +267,25 @@ impl Window {
     pub(crate) fn window_rendering_context(&self) -> Rc<WindowRenderingContext> {
         self.window_rendering_context.clone()
     }
+
+    fn pointer_over_toolbar(&self, position: PhysicalPosition<f64>) -> bool {
+        let toolbar_px = self.toolbar_height() * self.hidpi_scale_factor().get();
+        toolbar_px > 0.0 && (position.y as f32) < toolbar_px
+    }
+
+    pub(crate) fn apply_pending_host_commands(&self, window: &ServoShellWindow) {
+        let pending = chrome::take_commands();
+        if !pending.is_empty() {
+            self.apply_commands(window, pending);
+            self.winit_window.request_redraw();
+        }
+    }
 }
 
 impl PlatformWindow for Window {
     fn screen_geometry(&self) -> ScreenGeometry {
         let hidpi_factor = self.hidpi_scale_factor();
-        let toolbar_size = Size2D::new(0.0, 0.0); // No toolbar
+        let toolbar_size = Size2D::new(0.0, self.toolbar_height());
         let screen_size = self.screen_size.to_f32() * hidpi_factor;
         let available_screen_size = screen_size - toolbar_size;
 
@@ -213,7 +325,13 @@ impl PlatformWindow for Window {
                 .or_else(|| webview.url().map(|url| url.to_string()))
                 .unwrap_or_else(|| INITIAL_WINDOW_TITLE.to_string());
 
+            let title = if self.host_gui.is_some() {
+                format!("{} — {}", self.window_title, title)
+            } else {
+                title
+            };
             self.winit_window.set_title(&title);
+            chrome::set_current_title(title);
         }
         false // No UI state changed
     }
@@ -372,45 +490,139 @@ impl PlatformWindow for Window {
         window: &ServoShellWindow,
         event: WindowEvent,
     ) {
+        if let Some(gui) = &self.host_gui {
+            let response = gui
+                .borrow_mut()
+                .on_window_event(&self.winit_window, &event);
+            if response.repaint && event != WindowEvent::RedrawRequested {
+                self.winit_window.request_redraw();
+            }
+        }
+
         match event {
             WindowEvent::Resized(new_size) => {
                 info!("Window resized to {:?}", new_size);
                 self.inner_size.set(new_size);
-            }
+                self.window_rendering_context.resize(new_size);
+                let toolbar_px =
+                    (self.toolbar_height() * self.hidpi_scale_factor().get()).round() as u32;
+                self.rendering_context.resize(PhysicalSize::new(
+                    new_size.width.max(1),
+                    new_size.height.saturating_sub(toolbar_px).max(1),
+                ));
+            },
             WindowEvent::CloseRequested => {
                 eprintln!("[CLOSE_REQUESTED] ========== User clicked close button ==========");
                 info!("Window close requested - scheduling window close");
                 window.schedule_close();
-            }
+            },
             WindowEvent::ModifiersChanged(new_modifiers) => {
                 trace!("Modifiers changed: {:?}", new_modifiers.state());
                 self.modifiers_state.set(new_modifiers.state());
-            }
+            },
             WindowEvent::RedrawRequested => {
-                // Paint webview to window
-                // WARNING: do not defer painting or presenting to some later tick of the event
-                // loop or the window may become unresponsive! (servo#30312)
                 use std::sync::atomic::{AtomicU64, Ordering};
                 static REDRAW_COUNT: AtomicU64 = AtomicU64::new(0);
                 let count = REDRAW_COUNT.fetch_add(1, Ordering::Relaxed);
                 if count % 1000 == 0 {
                     eprintln!("[REDRAW_REQUESTED] Event #{}", count + 1);
                 }
-                trace!("Repainting webviews");
-                window.repaint_webviews();
-            }
+                let pending = chrome::take_commands();
+                if !pending.is_empty() {
+                    self.apply_commands(window, pending);
+                }
+                if let Some(gui) = &self.host_gui {
+                    let view = self.chrome_view(window);
+                    let commands = gui.borrow_mut().update_and_paint(
+                        &self.winit_window,
+                        window.active_webview(),
+                        &view,
+                    );
+                    self.apply_commands(window, commands);
+                } else {
+                    window.repaint_webviews();
+                    self.blit_webview_to_window();
+                }
+            },
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 info!("Scale factor changed to {}", scale_factor);
-            }
+            },
             WindowEvent::Focused(focused) => {
                 info!("Window focus changed: {}", focused);
-            }
+            },
             WindowEvent::Occluded(occluded) => {
                 trace!("Window occluded: {}", occluded);
-            }
-            ref e => {
-                trace!("Window event: {:?}", e);
-            }
+            },
+            WindowEvent::CursorMoved { position, .. } => {
+                self.last_mouse_position.set(Some(position));
+                if self.pointer_over_toolbar(position) {
+                    return;
+                }
+                if let Some(webview) = window.active_webview() {
+                    let mut point = winit_position_to_euclid_point(PhysicalPosition::new(
+                        position.x as i32,
+                        position.y as i32,
+                    ))
+                    .to_f32();
+                    point.y -= self.toolbar_height() * self.hidpi_scale_factor().get();
+                    self.webview_relative_mouse_point.set(point);
+                    webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(
+                        point.into(),
+                    )));
+                }
+            },
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(webview) = window.active_webview() {
+                    webview.notify_input_event(InputEvent::MouseLeftViewport(
+                        MouseLeftViewportEvent::default(),
+                    ));
+                }
+            },
+            WindowEvent::MouseInput { state, button, .. } => {
+                let over_toolbar = self
+                    .last_mouse_position
+                    .get()
+                    .is_some_and(|position| self.pointer_over_toolbar(position));
+                if over_toolbar {
+                    return;
+                }
+                if let Some(webview) = window.active_webview() {
+                    let mouse_button = match button {
+                        MouseButton::Left => ServoMouseButton::Primary,
+                        MouseButton::Right => ServoMouseButton::Secondary,
+                        MouseButton::Middle => ServoMouseButton::Auxiliary,
+                        MouseButton::Back => ServoMouseButton::Back,
+                        MouseButton::Forward => ServoMouseButton::Forward,
+                        MouseButton::Other(value) => ServoMouseButton::Other(value),
+                    };
+                    let action = match state {
+                        ElementState::Pressed => MouseButtonAction::Down,
+                        ElementState::Released => MouseButtonAction::Up,
+                    };
+                    webview.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(
+                        action,
+                        mouse_button,
+                        self.webview_relative_mouse_point.get().into(),
+                    )));
+                }
+            },
+            WindowEvent::KeyboardInput { event, .. } => {
+                if self
+                    .host_gui
+                    .as_ref()
+                    .is_some_and(|gui| gui.borrow().wants_keyboard())
+                {
+                    return;
+                }
+                if let Some(webview) = window.active_webview() {
+                    let keyboard =
+                        keyboard_event_from_winit(&event, self.modifiers_state.get());
+                    webview.notify_input_event(InputEvent::Keyboard(keyboard));
+                }
+            },
+            other => {
+                trace!("Window event: {:?}", other);
+            },
         }
     }
 

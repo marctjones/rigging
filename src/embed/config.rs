@@ -69,6 +69,10 @@ pub struct BrowserConfig {
     #[cfg(feature = "servo")]
     pub allowed_transports: Option<Vec<Transport>>,
 
+    /// Explicit process policy. When set, this wins over `allowed_transports`.
+    #[cfg(feature = "servo")]
+    pub policy: Option<crate::Policy>,
+
     /// Connector configuration (for Servo backend with transport-aware URLs)
     #[cfg(feature = "servo")]
     pub connector_config: Option<ComposedConfig>,
@@ -94,6 +98,8 @@ impl Default for BrowserConfig {
             homepage: None,
             #[cfg(feature = "servo")]
             allowed_transports: None,
+            #[cfg(feature = "servo")]
+            policy: None,
             #[cfg(feature = "servo")]
             connector_config: None,
         }
@@ -207,6 +213,13 @@ impl BrowserConfig {
     #[cfg(feature = "servo")]
     pub fn with_connector_config(mut self, config: ComposedConfig) -> Self {
         self.connector_config = Some(config);
+        self
+    }
+
+    /// Install an explicit policy. Compass uses this so TCP and Tor can both be on.
+    #[cfg(feature = "servo")]
+    pub fn with_policy(mut self, policy: crate::Policy) -> Self {
+        self.policy = Some(policy);
         self
     }
 }

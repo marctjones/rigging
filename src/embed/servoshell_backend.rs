@@ -43,6 +43,7 @@ pub fn run_browser(
         exit_after_stable_image: config.screenshot_path.is_some(),
         output_image_path: config.screenshot_path.clone(),
         initial_window_size: Size2D::new(config.width, config.height),
+        window_title: Some(config.title.clone()),
         device_pixel_ratio_override: None,
         screen_size_override: None,
         userscripts_directory: None,
@@ -54,7 +55,9 @@ pub fn run_browser(
         .install_default()
         .ok(); // Ignore error if already installed
 
-    let policy = crate::Policy::from_allowed_transports(config.allowed_transports.as_deref());
+    let policy = config.policy.clone().unwrap_or_else(|| {
+        crate::Policy::from_allowed_transports(config.allowed_transports.as_deref())
+    });
     crate::install_servo_network(policy).map_err(|error| {
         EmbedError::InitFailed(format!("Could not install Rigging network: {error}"))
     })?;

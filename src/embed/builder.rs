@@ -32,6 +32,10 @@ use log::{debug, info};
 pub struct BrowserBuilder {
     config: BrowserConfig,
     event_callback: Option<EventCallback>,
+    #[cfg(feature = "servo")]
+    host_chrome: Option<Box<dyn super::chrome::HostChrome>>,
+    #[cfg(feature = "servo")]
+    control_socket: Option<std::path::PathBuf>,
 }
 
 impl Default for BrowserBuilder {
@@ -46,6 +50,10 @@ impl BrowserBuilder {
         Self {
             config: BrowserConfig::default(),
             event_callback: None,
+            #[cfg(feature = "servo")]
+            host_chrome: None,
+            #[cfg(feature = "servo")]
+            control_socket: None,
         }
     }
 
@@ -93,6 +101,20 @@ impl BrowserBuilder {
         self
     }
 
+    /// Draw a host toolbar above the page. Compass uses this for the TCP switch.
+    #[cfg(feature = "servo")]
+    pub fn host_chrome(mut self, chrome: Box<dyn super::chrome::HostChrome>) -> Self {
+        self.host_chrome = Some(chrome);
+        self
+    }
+
+    /// Accept live commands on a Unix socket while the window stays open.
+    #[cfg(feature = "servo")]
+    pub fn control_socket(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.control_socket = Some(path.into());
+        self
+    }
+
     /// Build and run the browser
     ///
     /// This method blocks until the browser window is closed.
@@ -116,6 +138,16 @@ impl BrowserBuilder {
 
         // Validate configuration
         self.validate_config()?;
+
+        #[cfg(feature = "servo")]
+        {
+            if let Some(chrome) = self.host_chrome {
+                super::chrome::install_host_chrome(chrome);
+            }
+            if let Some(path) = self.control_socket {
+                super::chrome::install_control_socket(path);
+            }
+        }
 
         // Run the backend implementation
         backend::run_browser(self.config, self.event_callback)

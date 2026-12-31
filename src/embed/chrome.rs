@@ -1,0 +1,137 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! Host chrome for a headed window.
+//!
+//! Rigging draws the page. The host draws the toolbar and names the commands.
+//! Compass uses this for the URL bar, back, reload, and the TCP switch.
+//! Harbor leaves chrome unset and keeps the chromeless window.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// Snapshot of the running window, passed to the host on each toolbar draw.
+#[derive(Debug, Clone)]
+pub struct ChromeView {
+    pub url: String,
+    pub title: String,
+    pub tcp: bool,
+    pub tor: bool,
+    pub can_go_back: bool,
+}
+
+/// Commands the host toolbar can issue. The next fetch uses the new policy.
+#[derive(Debug, Clone)]
+pub enum ChromeCommand {
+    Navigate(String),
+    Back,
+    Reload,
+    SetTcp(bool),
+    Quit,
+}
+
+/// Toolbar the host paints above the page.
+pub trait HostChrome {
+    /// Toolbar height in logical pixels.
+    fn toolbar_height(&self) -> f32 {
+        48.0
+    }
+
+    /// Draw the toolbar and return commands for this frame.
+    fn draw(&mut self, ui: &mut egui::Ui, view: &ChromeView) -> Vec<ChromeCommand>;
+}
+
+thread_local! {
+    static HOST_CHROME: RefCell<Option<Box<dyn HostChrome>>> = const { RefCell::new(None) };
+    static CONTROL_SOCKET: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Commands from the control socket, which runs on another thread.
+static PENDING_COMMANDS: Mutex<Vec<ChromeCommand>> = Mutex::new(Vec::new());
+static CURRENT_TITLE: Mutex<String> = Mutex::new(String::new());
+
+/// Install the host toolbar for the next headed window.
+pub fn install_host_chrome(chrome: Box<dyn HostChrome>) {
+    HOST_CHROME.with(|slot| *slot.borrow_mut() = Some(chrome));
+}
+
+/// Path of a line-oriented control socket. Tests use this to change a live window.
+pub fn install_control_socket(path: PathBuf) {
+    CONTROL_SOCKET.with(|slot| *slot.borrow_mut() = Some(path));
+}
+
+pub(crate) fn set_current_title(title: String) {
+    *CURRENT_TITLE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = title;
+}
+
+pub(crate) fn current_title() -> String {
+    CURRENT_TITLE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+pub(crate) fn host_chrome_installed() -> bool {
+    HOST_CHROME.with(|slot| slot.borrow().is_some())
+}
+
+pub(crate) fn host_toolbar_height() -> f32 {
+    HOST_CHROME.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|chrome| chrome.toolbar_height())
+            .unwrap_or(0.0)
+    })
+}
+
+pub(crate) fn draw_host_chrome(ui: &mut egui::Ui, view: &ChromeView) -> Vec<ChromeCommand> {
+    HOST_CHROME.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .map(|chrome| chrome.draw(ui, view))
+            .unwrap_or_default()
+    })
+}
+
+pub(crate) fn take_control_socket() -> Option<PathBuf> {
+    CONTROL_SOCKET.with(|slot| slot.borrow().clone())
+}
+
+pub(crate) fn push_commands(commands: Vec<ChromeCommand>) {
+    PENDING_COMMANDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .extend(commands);
+}
+
+/// Parse a toolbar or control-socket URL without rewriting `about:blank`.
+#[cfg(feature = "servo")]
+pub(crate) fn servo_url_for_navigation(url: &str) -> Option<servo::ServoUrl> {
+    let trimmed = url.trim();
+    if let Ok(parsed) = servo::ServoUrl::parse(trimmed) {
+        return Some(parsed);
+    }
+    let parsed = crate::ParsedUrl::parse(trimmed).ok()?;
+    servo::ServoUrl::parse(&parsed.serialize()).ok()
+}
+
+pub(crate) fn take_commands() -> Vec<ChromeCommand> {
+    std::mem::take(
+        &mut *PENDING_COMMANDS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    )
+}
+
+pub(crate) fn clear_host_chrome() {
+    HOST_CHROME.with(|slot| *slot.borrow_mut() = None);
+    CONTROL_SOCKET.with(|slot| *slot.borrow_mut() = None);
+    PENDING_COMMANDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear();
+}

@@ -139,11 +139,23 @@ impl ServoShellWindow {
         webview.paint();
         trace!("   Webview painted to offscreen framebuffer");
 
-        // Present the rendered frame. The event loop asks for the next repaint.
-        // Calling request_repaint here recurses in headless mode, where that
-        // request paints immediately.
-        self.platform_window().rendering_context().present();
+        // Headed windows blit through the host GUI or the platform window.
+        // Headless software present swaps the offscreen buffer.
+        if !crate::embed::chrome::host_chrome_installed() {
+            self.platform_window().rendering_context().present();
+        }
         trace!("   ✓ Frame presented to window");
+    }
+
+    /// Paint the active webview into its offscreen buffer and leave it there.
+    pub(crate) fn paint_webviews_offscreen(&self) {
+        let Some(webview) = self.active_webview() else {
+            return;
+        };
+        let rendering_context = self.platform_window().rendering_context();
+        rendering_context.make_current().unwrap();
+        rendering_context.prepare_for_rendering();
+        webview.paint();
     }
 
     /// Whether or not this [`ServoShellWindow`] has any [`WebView`]s.
