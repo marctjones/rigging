@@ -11,10 +11,7 @@ use std::sync::{Arc, RwLock};
 
 use tokio::sync::Mutex;
 
-use std::pin::Pin;
-use std::task::{Context, Poll};
-
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 
 use crate::dns_tcp;
@@ -491,7 +488,7 @@ impl RiggingNetwork {
         );
         let endpoint = endpoint.to_path_buf();
         let response = tokio::task::spawn_blocking(move || {
-            use std::io::{Read, Write};
+            use std::io::Write;
             let mut writer = std::fs::OpenOptions::new()
                 .write(true)
                 .open(&endpoint)
@@ -501,19 +498,15 @@ impl RiggingNetwork {
                 .and_then(|_| writer.flush())
                 .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
             drop(writer);
-            let mut reader = std::fs::OpenOptions::new()
+            let reader = std::fs::OpenOptions::new()
                 .read(true)
                 .open(&endpoint)
                 .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
-            let mut response = Vec::new();
-            reader
-                .read_to_end(&mut response)
-                .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
-            Ok::<_, TransportError>(response)
+            Ok::<_, TransportError>(reader)
         })
         .await
         .map_err(|error| TransportError::ConnectionFailed(error.to_string()))??;
-        let mut reader = SliceReader(&response);
+        let mut reader = tokio::fs::File::from_std(response);
         read_http_response(&mut reader).await
     }
 
@@ -816,21 +809,6 @@ fn mime_for_path(path: &Path) -> String {
         _ => "application/octet-stream",
     }
     .to_string()
-}
-
-struct SliceReader<'a>(&'a [u8]);
-
-impl AsyncRead for SliceReader<'_> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        let n = std::cmp::min(buf.remaining(), self.0.len());
-        buf.put_slice(&self.0[..n]);
-        self.0 = &self.0[n..];
-        Poll::Ready(Ok(()))
-    }
 }
 
 /// Resolve a pipe URL to an endpoint and the HTTP path after it.
