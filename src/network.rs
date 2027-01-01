@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
+use tokio::sync::Mutex;
+
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 
@@ -30,6 +32,8 @@ static UNIX_FETCHES: AtomicUsize = AtomicUsize::new(0);
 static PIPE_FETCHES: AtomicUsize = AtomicUsize::new(0);
 static FILE_READS: AtomicUsize = AtomicUsize::new(0);
 static UDP_BINDS: AtomicUsize = AtomicUsize::new(0);
+/// One named pipe carries one HTTP exchange at a time.
+static FIFO_FETCH: Mutex<()> = Mutex::const_new(());
 
 /// How many fetches each egress has completed in this process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -348,6 +352,7 @@ impl RiggingNetwork {
             let path_and_query = path_and_query(&http_path, url.query.as_deref());
             let send_host = url.host.is_some();
             if pipe::is_fifo(&endpoint) {
+                let _fifo_guard = FIFO_FETCH.lock().await;
                 let file = tokio::fs::OpenOptions::new()
                     .read(true)
                     .write(true)
@@ -1020,6 +1025,69 @@ mod tests {
             );
             stream.write_all(response.as_bytes()).await.unwrap();
             stream.write_all(body).await.unwrap();
+        });
+
+        let mut policy = Policy::compass();
+        policy.tcp = false;
+        policy.tor = false;
+        policy.file = false;
+        policy.unix = false;
+        policy.pipe = true;
+        let network = RiggingNetwork::new(policy);
+        let url = format!(
+            "http::pipe//web-platform.test:8000{}/js/builtins/Math.max.html",
+            path.display()
+        );
+        let response = network
+            .fetch(request_for(&url, "GET", vec![], vec![]))
+            .await
+            .unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"ok");
+        server.await.unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pipe_fetch_loads_over_a_real_fifo() {
+        use std::io::{Read, Write};
+        use std::os::unix::fs::FileTypeExt;
+        let path = std::env::temp_dir().join("rigging-pipe-fifo");
+        let _ = std::fs::remove_file(&path);
+        let status = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(std::fs::metadata(&path).unwrap().file_type().is_fifo());
+        let server_path = path.clone();
+        let server = tokio::task::spawn_blocking(move || {
+            let mut file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&server_path)
+                .unwrap();
+            let mut buf = vec![0u8; 2048];
+            let read = file.read(&mut buf).unwrap();
+            let request = String::from_utf8_lossy(&buf[..read]).into_owned();
+            assert!(
+                request
+                    .lines()
+                    .any(|line| line.eq_ignore_ascii_case("Host: web-platform.test:8000")),
+                "{request}"
+            );
+            assert!(
+                request.starts_with("GET /js/builtins/Math.max.html "),
+                "{request}"
+            );
+            let body = b"ok";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            file.write_all(response.as_bytes()).unwrap();
+            file.write_all(body).unwrap();
         });
 
         let mut policy = Policy::compass();
