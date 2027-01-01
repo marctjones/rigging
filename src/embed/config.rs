@@ -76,6 +76,10 @@ pub struct BrowserConfig {
     /// Connector configuration (for Servo backend with transport-aware URLs)
     #[cfg(feature = "servo")]
     pub connector_config: Option<ComposedConfig>,
+
+    /// Unix socket path where Rigging serves WebDriver HTTP.
+    #[cfg(feature = "servo")]
+    pub webdriver_socket: Option<PathBuf>,
 }
 
 impl Default for BrowserConfig {
@@ -102,6 +106,8 @@ impl Default for BrowserConfig {
             policy: None,
             #[cfg(feature = "servo")]
             connector_config: None,
+            #[cfg(feature = "servo")]
+            webdriver_socket: None,
         }
     }
 }
@@ -221,6 +227,13 @@ impl BrowserConfig {
     #[cfg(feature = "servo")]
     pub fn with_policy(mut self, policy: crate::Policy) -> Self {
         self.policy = Some(policy);
+        self
+    }
+
+    /// Serve WebDriver HTTP on a Unix socket Rigging binds.
+    #[cfg(feature = "servo")]
+    pub fn with_webdriver_socket(mut self, path: impl Into<PathBuf>) -> Self {
+        self.webdriver_socket = Some(path.into());
         self
     }
 }

@@ -40,6 +40,7 @@ pub fn run_browser(
         height: Some(config.height),
         headless: config.headless,
         webdriver_port: None,
+        webdriver_socket: config.webdriver_socket.clone(),
         exit_after_stable_image: config.screenshot_path.is_some(),
         output_image_path: config.screenshot_path.clone(),
         initial_window_size: Size2D::new(config.width, config.height),

@@ -11,28 +11,6 @@ use servo::DeviceIndependentPixel;
 #[derive(Default)]
 pub struct GamepadSupport;
 
-/// Stub for WebDriver embedder controls
-#[derive(Default)]
-pub struct WebDriverEmbedderControls;
-
-impl WebDriverEmbedderControls {
-    pub fn show_embedder_control(
-        &mut self,
-        _webview_id: servo::WebViewId,
-        _embedder_control: servo::EmbedderControl,
-    ) {
-        // Stub: no-op
-    }
-
-    pub fn hide_embedder_control(
-        &mut self,
-        _webview_id: servo::WebViewId,
-        _embedder_control_id: servo::EmbedderControlId,
-    ) {
-        // Stub: no-op
-    }
-}
-
 /// Stub for servoshell preferences
 #[derive(Clone)]
 pub struct ServoShellPreferences {
@@ -41,6 +19,8 @@ pub struct ServoShellPreferences {
     pub height: Option<u32>,
     pub headless: bool,
     pub webdriver_port: Option<u16>,
+    /// Unix socket path for WebDriver. Rigging binds this socket.
+    pub webdriver_socket: Option<std::path::PathBuf>,
     pub exit_after_stable_image: bool,
     pub output_image_path: Option<std::path::PathBuf>,
     pub initial_window_size: Size2D<u32, DeviceIndependentPixel>,
@@ -61,6 +41,7 @@ impl Default for ServoShellPreferences {
             height: Some(600),
             headless: false,
             webdriver_port: None,
+            webdriver_socket: None,
             exit_after_stable_image: false,
             output_image_path: None,
             initial_window_size: Size2D::new(800, 600),

@@ -11,7 +11,6 @@ use std::rc::Rc;
 use crossbeam_channel::{Receiver, Sender};
 use euclid::Rect;
 use image::{DynamicImage, ImageFormat, RgbaImage};
-use ipc_channel::ipc::IpcSender;
 use log::{error, info, warn};
 use servo::pref;
 use servo::CSSPixel;
@@ -45,10 +44,10 @@ use servo::{
 };
 use servo::{DeviceIntPoint, DeviceIntSize};
 use servo::ServoUrl;
-use url::Url;
 
 // TODO: Re-enable these modules as they are ported from servoshell
-use crate::servoshell::stubs::{GamepadSupport, ServoShellPreferences, WebDriverEmbedderControls};
+use crate::servoshell::stubs::{GamepadSupport, ServoShellPreferences};
+use crate::servoshell::webdriver::WebDriverEmbedderControls;
 use crate::servoshell::window::{PlatformWindow, ServoShellWindow, ServoShellWindowId};
 
 #[derive(Default)]
@@ -210,8 +209,9 @@ impl Drop for RunningAppState {
 impl RunningAppState {
     pub(crate) fn new(
         servo: Servo,
-        servoshell_preferences: ServoShellPreferences,
-        _event_loop_waker: Box<dyn EventLoopWaker>,
+        mut servoshell_preferences: ServoShellPreferences,
+        event_loop_waker: Box<dyn EventLoopWaker>,
+        default_preferences: servo::Preferences,
     ) -> Self {
         servo.set_delegate(Rc::new(ServoShellServoDelegate));
 
@@ -221,13 +221,24 @@ impl RunningAppState {
             None
         };
 
-        // TODO: Port WebDriver support - API signature changed
-        let webdriver_receiver = None;
-        // servoshell_preferences.webdriver_port.map(|port| {
-        //     let (embedder_sender, embedder_receiver) = unbounded();
-        //     webdriver_server::start_server(port, embedder_sender, event_loop_waker);
-        //     embedder_receiver
-        // });
+        let webdriver_receiver = servoshell_preferences.webdriver_socket.clone().map(|path| {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::remove_file(&path);
+            let listener = std::os::unix::net::UnixListener::bind(&path)
+                .unwrap_or_else(|error| panic!("Could not bind WebDriver Unix socket: {error}"));
+            let (embedder_sender, embedder_receiver) = crossbeam_channel::unbounded();
+            webdriver_server::start_server_on_unix(
+                listener,
+                embedder_sender,
+                event_loop_waker,
+                default_preferences,
+            );
+            // Keep the process alive with no WebView while WebDriver is on.
+            servoshell_preferences.webdriver_port = Some(0);
+            embedder_receiver
+        });
 
         Self {
             windows: Default::default(),
@@ -319,13 +330,21 @@ impl RunningAppState {
         self.exit_scheduled.set(true);
     }
 
+    pub(crate) fn webdriver_enabled(&self) -> bool {
+        self.servoshell_preferences.webdriver_socket.is_some()
+            || self.servoshell_preferences.webdriver_port.is_some()
+    }
+
     /// Spins the internal application event loop.
     ///
     /// - Notifies Servo about incoming gamepad events
     /// - Spin the Servo event loop, which will run the compositor and trigger delegate methods.
     ///
     /// Returns true if the event loop should continue spinning and false if it should exit.
-    pub(crate) fn spin_event_loop(self: &Rc<Self>) -> bool {
+    pub(crate) fn spin_event_loop(
+        self: &Rc<Self>,
+        create_platform_window: Option<&dyn Fn(ServoUrl) -> Rc<dyn PlatformWindow>>,
+    ) -> bool {
         static mut SPIN_COUNT: u64 = 0;
         unsafe {
             SPIN_COUNT += 1;
@@ -337,8 +356,7 @@ impl RunningAppState {
             }
         }
 
-        // TODO: Port WebDriver support
-        // self.handle_webdriver_messages();
+        self.handle_webdriver_messages(create_platform_window);
 
         if pref!(dom_gamepad_enabled) {
             self.handle_gamepad_events();
@@ -360,7 +378,7 @@ impl RunningAppState {
         // When a ServoShellWindow has no more WebViews, close it. When no more windows are open, exit
         // the application. Do not do this when running WebDriver, which expects to keep running with
         // no WebView open.
-        if self.servoshell_preferences.webdriver_port.is_none() {
+        if !self.webdriver_enabled() {
             self.windows
                 .borrow_mut()
                 .retain(|_, window| !self.exit_scheduled.get() && !window.should_close());
@@ -475,18 +493,20 @@ impl RunningAppState {
             .insert(webview_id, sender);
     }
 
-    fn remove_load_status_sender(&self, webview_id: WebViewId) {
+    pub(crate) fn remove_load_status_sender(&self, webview_id: WebViewId) {
         self.webdriver_senders
             .borrow_mut()
             .load_status_senders
             .remove(&webview_id);
     }
 
-    fn set_script_command_interrupt_sender(&self, _sender: Option<IpcSender<WebDriverJSResult>>) {
-        // TODO: WebDriver API changed - sender type changed from IpcSender to GenericSender
-        // self.webdriver_senders
-        //     .borrow_mut()
-        //     .script_evaluation_interrupt_sender = sender;
+    fn set_script_command_interrupt_sender(
+        &self,
+        sender: Option<GenericSender<WebDriverJSResult>>,
+    ) {
+        self.webdriver_senders
+            .borrow_mut()
+            .script_evaluation_interrupt_sender = sender;
     }
 
     pub(crate) fn handle_webdriver_input_event(
@@ -529,26 +549,16 @@ impl RunningAppState {
 
     pub(crate) fn handle_webdriver_script_command(&self, script_command: &WebDriverScriptCommand) {
         match script_command {
-            // TODO: ExecuteScript variants removed from enum in current Servo
-            // WebDriverScriptCommand::ExecuteScript(_webview_id, response_sender) |
-            // WebDriverScriptCommand::ExecuteAsyncScript(_webview_id, response_sender) => {
-            //     // Give embedder a chance to interrupt the script command.
-            //     // Webdriver only handles 1 script command at a time, so we can
-            //     // safely set a new interrupt sender and remove the previous one here.
-            //     self.set_script_command_interrupt_sender(Some(response_sender.clone()));
-            // },
+            WebDriverScriptCommand::ExecuteScriptWithCallback(_webview_id, response_sender) => {
+                self.set_script_command_interrupt_sender(Some(response_sender.clone()));
+            },
             _ => {
                 self.set_script_command_interrupt_sender(None);
-            }
+            },
         }
     }
 
-    pub(crate) fn handle_webdriver_load_url(
-        &self,
-        webview_id: WebViewId,
-        url: Url,
-        load_status_sender: GenericSender<servo::WebDriverLoadStatusMessage>,
-    ) {
+    pub(crate) fn handle_webdriver_load_url(&self, webview_id: WebViewId, url: ServoUrl) {
         let Some(webview) = self.webview_by_id(webview_id) else {
             return;
         };
@@ -556,8 +566,7 @@ impl RunningAppState {
         self.platform_window_for_webview_id(webview_id)
             .dismiss_embedder_controls_for_webview(webview_id);
 
-        info!("Loading URL in webview {}: {}", webview_id, url);
-        self.set_load_status_sender(webview_id, load_status_sender);
+        info!("WebDriver navigation started");
         webview.load(url);
     }
 
@@ -761,7 +770,7 @@ impl WebViewDelegate for RunningAppState {
     }
 
     fn show_embedder_control(&self, webview: WebView, embedder_control: EmbedderControl) {
-        if self.servoshell_preferences.webdriver_port.is_some() {
+        if self.webdriver_enabled() {
             if matches!(&embedder_control, EmbedderControl::SimpleDialog(..)) {
                 self.interrupt_webdriver_script_evaluation();
 
@@ -780,7 +789,7 @@ impl WebViewDelegate for RunningAppState {
             }
 
             self.webdriver_embedder_controls
-                .borrow_mut()
+                .borrow()
                 .show_embedder_control(webview.id(), embedder_control);
             return;
         }
@@ -790,9 +799,9 @@ impl WebViewDelegate for RunningAppState {
     }
 
     fn hide_embedder_control(&self, webview: WebView, embedder_control_id: EmbedderControlId) {
-        if self.servoshell_preferences.webdriver_port.is_some() {
+        if self.webdriver_enabled() {
             self.webdriver_embedder_controls
-                .borrow_mut()
+                .borrow()
                 .hide_embedder_control(webview.id(), embedder_control_id);
             return;
         }

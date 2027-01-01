@@ -142,6 +142,7 @@ impl App {
             servo,
             self.servoshell_preferences.clone(),
             self.waker.clone(),
+            self.preferences.clone(),
         ));
         running_state.create_window(
             platform_window,
@@ -221,14 +222,20 @@ impl App {
         }
     }
 
-    pub fn pump_servo_event_loop(&mut self) -> bool {
+    pub fn pump_servo_event_loop(
+        &mut self,
+        active_event_loop: Option<&ActiveEventLoop>,
+    ) -> bool {
         let AppState::Running(state) = &self.state else {
             trace!("⚠️  Pump called but not in Running state");
             return false;
         };
+        let state = state.clone();
 
         trace!("🔄 Pumping Servo event loop...");
-        if !state.spin_event_loop() {
+        let create_platform_window =
+            |url: ServoUrl| self.create_platform_window(url, active_event_loop);
+        if !state.spin_event_loop(Some(&create_platform_window)) {
             info!("🛑 Servo event loop returned false, shutting down");
             self.state = AppState::ShuttingDown;
             return false;
@@ -273,7 +280,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
         }
 
-        if !self.pump_servo_event_loop() {
+        if !self.pump_servo_event_loop(Some(event_loop)) {
             event_loop.exit();
         }
         // Don't set ControlFlow here - let about_to_wait handle it
@@ -296,7 +303,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
         }
 
-        if !self.pump_servo_event_loop() {
+        if !self.pump_servo_event_loop(Some(event_loop)) {
             event_loop.exit();
         }
         // Don't set ControlFlow here - let about_to_wait handle it
@@ -311,7 +318,7 @@ impl ApplicationHandler<AppEvent> for App {
         }
 
         // Continuously pump Servo's event loop to run compositor and process rendering
-        if !self.pump_servo_event_loop() {
+        if !self.pump_servo_event_loop(Some(event_loop)) {
             event_loop.exit();
             return;
         }

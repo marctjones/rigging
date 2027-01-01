@@ -14,3 +14,4 @@ pub mod stubs;
 pub mod parser;
 pub mod resources;
 pub mod control;
+pub mod webdriver;
