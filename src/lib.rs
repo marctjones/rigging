@@ -80,6 +80,7 @@ pub mod dns_udp;
 pub mod hosts;
 pub mod http_client;
 pub mod http_exchange;
+pub mod http3;
 pub mod network;
 pub mod tls;
 pub mod websocket;

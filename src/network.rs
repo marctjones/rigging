@@ -35,6 +35,7 @@ static TOR_FETCHES: AtomicUsize = AtomicUsize::new(0);
 static UNIX_FETCHES: AtomicUsize = AtomicUsize::new(0);
 static PIPE_FETCHES: AtomicUsize = AtomicUsize::new(0);
 static FILE_READS: AtomicUsize = AtomicUsize::new(0);
+static UDP_FETCHES: AtomicUsize = AtomicUsize::new(0);
 static UDP_BINDS: AtomicUsize = AtomicUsize::new(0);
 /// One named pipe carries one HTTP exchange at a time.
 static FIFO_FETCH: Mutex<()> = Mutex::const_new(());
@@ -57,6 +58,7 @@ pub fn reset_egress_counts() {
     UNIX_FETCHES.store(0, Ordering::SeqCst);
     PIPE_FETCHES.store(0, Ordering::SeqCst);
     FILE_READS.store(0, Ordering::SeqCst);
+    UDP_FETCHES.store(0, Ordering::SeqCst);
     UDP_BINDS.store(0, Ordering::SeqCst);
 }
 
@@ -68,7 +70,7 @@ pub fn egress_counts() -> EgressCounts {
         unix: UNIX_FETCHES.load(Ordering::SeqCst),
         pipe: PIPE_FETCHES.load(Ordering::SeqCst),
         file: FILE_READS.load(Ordering::SeqCst),
-        udp: UDP_BINDS.load(Ordering::SeqCst),
+        udp: UDP_FETCHES.load(Ordering::SeqCst) + UDP_BINDS.load(Ordering::SeqCst),
     }
 }
 
@@ -79,6 +81,7 @@ fn record_egress(egress: &str) {
         "unix" => &UNIX_FETCHES,
         "pipe" => &PIPE_FETCHES,
         "file" => &FILE_READS,
+        "udp" => &UDP_FETCHES,
         _ => return,
     };
     counter.fetch_add(1, Ordering::SeqCst);
@@ -217,20 +220,95 @@ impl RiggingNetwork {
         if is_about_blank(&request.url, &url) {
             return Ok(about_blank_response(&request.url));
         }
-        let egress = self.choose_egress(&url)?;
-        record_egress(&egress);
-        log::info!("fetch used {egress} {}", request.method);
+        let mut egress = self.choose_egress(&url)?;
+        if self.should_upgrade_to_http3(&url, &egress) {
+            egress = "udp".into();
+        }
         let document = is_document_fetch(&request);
-        let response = match egress.as_str() {
-            "file" => self.read_file(&url).await,
-            "unix" => self.fetch_unix(&url, &request).await,
-            "pipe" => self.fetch_pipe(&url, &request).await,
-            "tcp" => self.fetch_tcp(&url, &request).await,
-            "tor" => self.fetch_tor(&url, &request).await,
-            other => Err(TransportError::NotAvailable(other.to_string())),
-        }?;
-        self.note_committed_load(&url, &egress, document);
+        let (response, used) = match self.fetch_on_egress(&url, &request, &egress).await {
+            Ok(response) => (response, egress),
+            Err(error) if self.may_retry_http3(&url, &egress) => {
+                match self.fetch_udp(&url, &request).await {
+                    Ok(response) => (response, "udp".into()),
+                    Err(_) => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        };
+        record_egress(&used);
+        log::info!("fetch used {used} {}", request.method);
+        self.note_committed_load(&url, &used, document);
         Ok(response)
+    }
+
+    fn should_upgrade_to_http3(&self, url: &ParsedUrl, egress: &str) -> bool {
+        url.egress.is_none()
+            && egress == "tcp"
+            && self.policy().udp
+            && needs_tls(url)
+            && url
+                .host
+                .as_deref()
+                .is_some_and(|host| crate::http3::alt_svc_h3(host, port_for(url)).is_some())
+    }
+
+    fn may_retry_http3(&self, url: &ParsedUrl, egress: &str) -> bool {
+        url.egress.is_none() && egress == "tcp" && self.policy().udp && needs_tls(url)
+    }
+
+    async fn fetch_on_egress(
+        &self,
+        url: &ParsedUrl,
+        request: &DataRequest,
+        egress: &str,
+    ) -> Result<DataResponse, TransportError> {
+        match egress {
+            "file" => self.read_file(url).await,
+            "unix" => self.fetch_unix(url, request).await,
+            "pipe" => self.fetch_pipe(url, request).await,
+            "tcp" => self.fetch_tcp(url, request).await,
+            "tor" => self.fetch_tor(url, request).await,
+            "udp" => self.fetch_udp(url, request).await,
+            other => Err(TransportError::NotAvailable(other.to_string())),
+        }
+    }
+
+    async fn fetch_udp(
+        &self,
+        url: &ParsedUrl,
+        request: &DataRequest,
+    ) -> Result<DataResponse, TransportError> {
+        if !self.policy().udp {
+            return Err(TransportError::ConnectionFailed("UDP is off".into()));
+        }
+        if !needs_tls(url) {
+            return Err(TransportError::ConnectionFailed(
+                "HTTP/3 needs HTTPS on UDP".into(),
+            ));
+        }
+        let origin_host = url
+            .host
+            .as_deref()
+            .ok_or_else(|| TransportError::ConnectionFailed("UDP egress needs a host".into()))?;
+        let origin_port = port_for(url);
+        let (host, port) = if url.egress.is_none() {
+            crate::http3::alt_svc_h3(origin_host, origin_port)
+                .unwrap_or_else(|| (origin_host.to_string(), origin_port))
+        } else {
+            (origin_host.to_string(), origin_port)
+        };
+        let path_and_query = path_and_query(&url.path, url.query.as_deref());
+        let (response, peer) = crate::http3::fetch_https(
+            &self.policy(),
+            &host,
+            port,
+            &request.method,
+            &path_and_query,
+            &request.headers,
+            &request.body,
+        )
+        .await?;
+        Ok(finish(url, response, peer))
     }
 
     pub async fn read_file_url(&self, url: &str) -> Result<DataResponse, TransportError> {
@@ -426,6 +504,7 @@ impl RiggingNetwork {
         let response = self
             .speak_maybe_tls(stream, url, request, &path_and_query, true)
             .await?;
+        crate::http3::remember_alt_svc(host, port, &response.headers);
         let mut peer = Peer {
             remote_name: Some(host.to_string()),
             port: Some(port),
@@ -624,6 +703,9 @@ impl RiggingNetwork {
             "pipe" => self.websocket_pipe(&url, &request).await,
             "tcp" => self.websocket_tcp(&url, &request).await,
             "tor" => self.websocket_tor(&url, &request).await,
+            "udp" => Err(TransportError::ConnectionFailed(
+                "HTTP/3 does not carry this WebSocket".into(),
+            )),
             other => Err(TransportError::NotAvailable(other.to_string())),
         }
     }
@@ -2381,5 +2463,152 @@ mod tests {
         crate::tls::set_tls_trust(crate::tls::TlsTrust::default());
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(std::env::temp_dir().join("rigging-pipe-https.fifo.back"));
+    }
+
+    fn http3_server_config() -> quinn::ServerConfig {
+        install_test_crypto();
+        let cert = include_bytes!("../tests/certs/cert.pem");
+        let key = include_bytes!("../tests/certs/key.pem");
+        let certs = rustls_pemfile::certs(&mut &cert[..])
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let key = rustls_pemfile::private_key(&mut &key[..]).unwrap().unwrap();
+        crate::http3::quic_server_config(certs, key).unwrap()
+    }
+
+    async fn spawn_http3_page() -> (u16, tokio::task::JoinHandle<()>) {
+        let endpoint =
+            quinn::Endpoint::server(http3_server_config(), "127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = endpoint.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                tokio::spawn(async move {
+                    let Ok(quic) = incoming.await else {
+                        return;
+                    };
+                    let Ok(mut h3) =
+                        h3::server::Connection::new(h3_quinn::Connection::new(quic)).await
+                    else {
+                        return;
+                    };
+                    loop {
+                        match h3.accept().await {
+                            Ok(Some(resolver)) => {
+                                let Ok((_request, mut stream)) = resolver.resolve_request().await
+                                else {
+                                    break;
+                                };
+                                let response = http::Response::builder()
+                                    .status(200)
+                                    .header("content-type", "text/html")
+                                    .body(())
+                                    .unwrap();
+                                if stream.send_response(response).await.is_err() {
+                                    break;
+                                }
+                                let body = bytes::Bytes::from_static(
+                                    b"<html><title>HTTP/3 UDP</title><body>http3-ok</body></html>",
+                                );
+                                if stream.send_data(body).await.is_err() {
+                                    break;
+                                }
+                                let _ = stream.finish().await;
+                            }
+                            _ => break,
+                        }
+                    }
+                });
+            }
+        });
+        (port, handle)
+    }
+
+    #[tokio::test]
+    async fn http3_fetch_is_refused_while_udp_is_off() {
+        let network = RiggingNetwork::new(Policy::compass());
+        let error = network
+            .fetch(request_for("https::udp//127.0.0.1/", "GET", vec![], vec![]))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("udp is not loaded")
+                || error.to_string().contains("UDP is off"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn http3_page_loads_over_udp_when_udp_is_on() {
+        let _guard = TLS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::tls::set_tls_trust(crate::tls::TlsTrust {
+            ignore_certificate_errors: true,
+            certificate_path: None,
+        });
+        let (port, server) = spawn_http3_page().await;
+        let mut policy = Policy::compass();
+        policy.udp = true;
+        policy.tor = false;
+        let network = RiggingNetwork::new(policy);
+        reset_egress_counts();
+        let url = format!("https::udp//127.0.0.1:{port}/");
+        let response = network
+            .fetch(request_for(&url, "GET", vec![], vec![]))
+            .await
+            .unwrap();
+        assert_eq!(response.status, 200);
+        assert!(
+            String::from_utf8_lossy(&response.body).contains("http3-ok"),
+            "{}",
+            String::from_utf8_lossy(&response.body)
+        );
+        assert_eq!(egress_counts().udp, 1);
+        assert_eq!(egress_counts().tcp, 0);
+        let report = network.committed_load().expect("committed load");
+        assert_eq!(report.egress, "udp");
+        server.abort();
+        crate::tls::set_tls_trust(crate::tls::TlsTrust::default());
+    }
+
+    #[tokio::test]
+    async fn http3_does_not_run_on_tcp_when_udp_is_off() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let _guard = TLS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        install_test_crypto();
+        crate::tls::set_tls_trust(crate::tls::TlsTrust {
+            ignore_certificate_errors: true,
+            certificate_path: None,
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let acceptor = tokio_rustls::TlsAcceptor::from(localhost_tls_config(false));
+        tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                if let Ok(mut tls) = acceptor.accept(stream).await {
+                    let mut buf = [0u8; 1024];
+                    let _ = tls.read(&mut buf).await;
+                    let body = b"tcp-ok";
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nAlt-Svc: h3=\":{port}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = tls.write_all(response.as_bytes()).await;
+                    let _ = tls.write_all(body).await;
+                }
+            }
+        });
+
+        let network = RiggingNetwork::new(tcp_policy());
+        assert!(!network.policy().udp);
+        let url = format!("https://127.0.0.1:{port}/");
+        let response = network
+            .fetch(request_for(&url, "GET", vec![], vec![]))
+            .await
+            .unwrap();
+        assert_eq!(response.body, b"tcp-ok");
+        crate::tls::set_tls_trust(crate::tls::TlsTrust::default());
     }
 }

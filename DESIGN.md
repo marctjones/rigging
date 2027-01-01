@@ -70,8 +70,8 @@ The path after the authority is the HTTP path on that transport. For Unix socket
 | Unix socket | `http::unix///path.sock/` | `UnixConnector` (re-exported from `lib.rs`) | Harbor's current local transport |
 | Named pipe | `http::pipe//name/` | Not implemented | Windows local transport; not TCP, UDP, or IP |
 | Tor | `http::tor//host/` or `.onion` | `TorConnector` in `src/tor_connector.rs` | Interim path talks to Corsair over a Unix socket |
-| UDP / IP as such | (engine paths: DNS, QUIC, WebRTC, raw sockets) | No dedicated UDP transport type | Harbor must still deny UDP and IP. Compass UDP-off must cover these paths, or the switch is only a label |
-| SSH, QUIC | reserved names | Not implemented | Future |
+| UDP | `https::udp//host/` | QUIC and HTTP/3 in `src/http3.rs` | HTTP/3 runs only on UDP. UDP off refuses QUIC and HTTP/3. Compass and Harbor defaults leave UDP off. |
+| SSH | reserved name | Not implemented | Future |
 
 Connectors in this crate implement `tower_service::Service<Uri>`. The crate does not export a `Connector` trait, `allows_url`, or `UdsConnector`.
 

@@ -39,7 +39,9 @@ impl StickyHosts {
         if host.is_empty() || egress.is_empty() {
             return;
         }
-        self.records.entry(host).or_insert_with(|| egress.to_string());
+        self.records
+            .entry(host)
+            .or_insert_with(|| egress.to_string());
     }
 
     /// Egress first used for `host`, if that host has a record.
@@ -135,6 +137,7 @@ impl Policy {
             "unix" => self.unix,
             "pipe" => self.pipe,
             "file" => self.file,
+            "udp" | "quic" | "http3" => self.udp,
             _ => false,
         }
     }
@@ -208,6 +211,10 @@ pub fn select_egress_with_sticky(
         return Err(TransportError::ConnectionFailed(format!(
             "egress chain {candidate} is not loaded"
         )));
+    }
+
+    if matches!(candidate.as_str(), "quic" | "http3") {
+        candidate = "udp".into();
     }
 
     if !policy.loaded(&candidate) {
@@ -417,6 +424,45 @@ mod tests {
             select_egress_with_sticky(&parse("https://example.com/"), &policy, Some(&sticky))
                 .unwrap_err();
         assert!(error.to_string().contains("tcp is not loaded"), "{error}");
+    }
+
+    #[test]
+    fn pinned_udp_fails_when_udp_is_off() {
+        let policy = Policy::compass();
+        assert!(!policy.udp);
+        let error = select_egress(&parse("https::udp//example.com/"), &policy).unwrap_err();
+        assert!(error.to_string().contains("udp is not loaded"), "{error}");
+        let quic = select_egress(&parse("https::quic//example.com/"), &policy).unwrap_err();
+        assert!(quic.to_string().contains("udp is not loaded"), "{quic}");
+    }
+
+    #[test]
+    fn pinned_udp_loads_when_udp_is_on() {
+        let mut policy = Policy::compass();
+        policy.udp = true;
+        assert_eq!(
+            select_egress(&parse("https::udp//example.com/"), &policy).unwrap(),
+            "udp"
+        );
+        assert_eq!(
+            select_egress(&parse("https::http3//example.com/"), &policy).unwrap(),
+            "udp"
+        );
+    }
+
+    #[test]
+    fn udp_on_does_not_move_ordinary_https_off_tcp_or_tor() {
+        let mut policy = Policy::compass();
+        policy.udp = true;
+        assert_eq!(
+            select_egress(&parse("https://example.com/"), &policy).unwrap(),
+            "tor"
+        );
+        policy.tcp = true;
+        assert_eq!(
+            select_egress(&parse("https://example.com/"), &policy).unwrap(),
+            "tcp"
+        );
     }
 
     #[test]

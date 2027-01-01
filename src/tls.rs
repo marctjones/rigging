@@ -106,6 +106,35 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for CloseNotifyEof<S> {
     }
 }
 
+
+/// rustls client config for QUIC. HTTP/3 offers ALPN `h3` and uses TLS 1.3.
+pub(crate) fn quic_rustls_client_config() -> Result<rustls::ClientConfig, TransportError> {
+    let trust = current_tls_trust();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    if let Some(path) = &trust.certificate_path {
+        add_pem_roots(&mut roots, path)?;
+    }
+
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let builder = rustls::ClientConfig::builder_with_provider(provider.into())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+
+    let mut config = if trust.ignore_certificate_errors {
+        builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(IgnoreCertificateErrors))
+            .with_no_client_auth()
+    } else {
+        builder
+            .with_root_certificates(roots)
+            .with_no_client_auth()
+    };
+    config.alpn_protocols = vec![b"h3".to_vec()];
+    Ok(config)
+}
+
 /// Terminate TLS on `stream`. `offer_http2` offers ALPN `h2` then `http/1.1`.
 pub async fn tls_connect<S>(
     stream: S,

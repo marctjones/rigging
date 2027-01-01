@@ -39,6 +39,7 @@ Do not keep these leftovers:
 - File, Unix, pipe, TCP, and in-process Arti egress
 - Directory listing through the embedder
 - UDP and WebRTC stay closed while policy leaves them off
+- HTTPS pinned to UDP speaks QUIC and HTTP/3. HTTP/1.1 and HTTP/2 stay on the stream egresses
 - Headed loads paint. `tests/page_loads.sh` covers a Compass Tor load and a Harbor Unix load
 - The headed host reports the egress actually used
 - Named pipes load when pipe egress is on. Compass defaults leave pipe off
@@ -56,7 +57,7 @@ Do not keep these leftovers:
 - [ ] SSH, SOCKS, and controller-defined chains (#14)
 - [ ] Keep `develop` mergeable with a chosen upstream revision. Do not reapply patches (#7)
 
-UDP carriage can wait while UDP stays off. A transport that is off stays off.
+A transport that is off stays off. UDP off refuses QUIC and HTTP/3.
 
 ## Public API to teach
 
