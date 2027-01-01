@@ -159,7 +159,10 @@ impl BrowserBuilder {
             .map_err(|error| EmbedError::InvalidUrl(error.to_string()))?;
         if let Some(egress) = parsed.egress.as_deref() {
             for part in egress.split('+') {
-                if !matches!(part, "tcp" | "tor" | "unix" | "pipe") {
+                if !matches!(
+                    part,
+                    "tcp" | "tor" | "unix" | "pipe" | "udp" | "quic" | "http3"
+                ) {
                     return Err(EmbedError::InvalidUrl(format!("unknown transport {part}")));
                 }
             }
@@ -231,6 +234,14 @@ mod tests {
     fn test_validate_unknown_transport() {
         let builder = BrowserBuilder::new().url("http::unknown//example.com/");
         assert!(builder.validate_config().is_err());
+    }
+
+    #[test]
+    fn test_validate_pinned_udp_url() {
+        let builder = BrowserBuilder::new().url("https::udp//127.0.0.1/");
+        assert!(builder.validate_config().is_ok());
+        let quic = BrowserBuilder::new().url("https::http3//example.com/");
+        assert!(quic.validate_config().is_ok());
     }
 
     #[test]
