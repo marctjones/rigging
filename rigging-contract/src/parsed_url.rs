@@ -122,7 +122,7 @@ impl ParsedUrl {
         }
 
         if path_part.starts_with('/') {
-            next.path = path_part.to_string();
+            next.path = keep_unix_socket_prefix(self, path_part);
             next.original = next.serialize();
             return Ok(next);
         }
@@ -152,7 +152,10 @@ impl ParsedUrl {
         let mut out = String::new();
         out.push_str(&self.scheme);
         out.push(':');
-        if self.host.is_some() || self.username.is_some() || self.port.is_some() || self.scheme != "file"
+        if self.host.is_some()
+            || self.username.is_some()
+            || self.port.is_some()
+            || self.scheme != "file"
         {
             out.push_str("//");
             if let Some(user) = &self.username {
@@ -366,6 +369,59 @@ fn split_query(input: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// Keep the Unix socket prefix when an absolute path would otherwise drop it.
+///
+/// A document at `/tmp/app.sock/page.html` that loads `/resources/testharness.js`
+/// must stay on `/tmp/app.sock`. Relative joins already keep that prefix.
+fn keep_unix_socket_prefix(base: &ParsedUrl, absolute: &str) -> String {
+    let Some(prefix) = unix_socket_prefix(base) else {
+        return absolute.to_string();
+    };
+    if absolute == prefix || absolute.starts_with(&format!("{prefix}/")) {
+        return absolute.to_string();
+    }
+    let joined = if absolute == "/" {
+        format!("{prefix}/")
+    } else {
+        format!("{prefix}{absolute}")
+    };
+    let normalized = normalize_path(&joined);
+    if normalized == prefix || normalized.starts_with(&format!("{prefix}/")) {
+        normalized
+    } else {
+        prefix
+    }
+}
+
+fn unix_socket_prefix(url: &ParsedUrl) -> Option<String> {
+    if url.egress.as_deref() != Some("unix") {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        let path = url.path.trim_end_matches('/');
+        let path = if path.is_empty() { "/" } else { path };
+        let mut candidate = std::path::PathBuf::from(path);
+        loop {
+            if let Ok(metadata) = std::fs::metadata(&candidate) {
+                if metadata.file_type().is_socket() {
+                    return Some(candidate.to_string_lossy().into_owned());
+                }
+            }
+            if !candidate.pop() {
+                break;
+            }
+        }
+        None
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = url;
+        None
+    }
+}
+
 fn normalize_path(path: &str) -> String {
     let mut parts = Vec::new();
     for part in path.split('/') {
@@ -463,6 +519,34 @@ mod tests {
         assert_eq!(next.path, "/tmp/app.sock/dir/other");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn absolute_join_keeps_unix_socket_prefix() {
+        let path =
+            std::env::temp_dir().join(format!("rigging-unix-join-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let socket = path.to_str().unwrap();
+        let socket_in_url = socket.trim_start_matches('/');
+        let hostless = ParsedUrl::parse(&format!(
+            "http::unix///{socket_in_url}/testharness_runner.html"
+        ))
+        .unwrap();
+        let joined = hostless.join("/resources/testharness.js").unwrap();
+        assert_eq!(joined.egress.as_deref(), Some("unix"));
+        assert_eq!(joined.path, format!("{socket}/resources/testharness.js"));
+
+        let hosted = ParsedUrl::parse(&format!(
+            "http::unix//web-platform.test:8000{socket}/js/builtins/Math.max.html"
+        ))
+        .unwrap();
+        let runner = hosted.join("/testharness_runner.html").unwrap();
+        assert_eq!(runner.host.as_deref(), Some("web-platform.test"));
+        assert_eq!(runner.port, Some(8000));
+        assert_eq!(runner.path, format!("{socket}/testharness_runner.html"));
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn standard_base_stays_unpinned() {
         let base = ParsedUrl::parse("https://example.com/dir/page").unwrap();
@@ -545,10 +629,7 @@ mod tests {
         assert_eq!(file.chrome_display("file"), "file:///tmp/page.html");
 
         let unix = ParsedUrl::parse("http::unix///tmp/app.sock/api").unwrap();
-        assert_eq!(
-            unix.chrome_display("unix"),
-            "http::unix///tmp/app.sock/api"
-        );
+        assert_eq!(unix.chrome_display("unix"), "http::unix///tmp/app.sock/api");
         assert_eq!(unix.host, None);
 
         let pipe = ParsedUrl::parse("http::pipe//myapp/api").unwrap();

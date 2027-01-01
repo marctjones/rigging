@@ -324,7 +324,7 @@ impl RiggingNetwork {
             let peer = unix_peer(&stream, &socket);
             let path_and_query = path_and_query(&http_path, url.query.as_deref());
             let response = self
-                .speak(stream, url, request, &path_and_query, false)
+                .speak(stream, url, request, &path_and_query, url.host.is_some())
                 .await?;
             Ok(finish(url, response, peer))
         }
@@ -522,10 +522,7 @@ impl RiggingNetwork {
     }
 
     /// WebSockets fail closed until the Servo hook can open them through Rigging.
-    pub async fn open_websocket(
-        &self,
-        request: DataRequest,
-    ) -> Result<WebSocket, TransportError> {
+    pub async fn open_websocket(&self, request: DataRequest) -> Result<WebSocket, TransportError> {
         let url = ParsedUrl::parse(&request.url)?;
         self.choose_egress(&url)?;
         Err(TransportError::NotAvailable(
@@ -536,7 +533,11 @@ impl RiggingNetwork {
 
 impl Network for RiggingNetwork {
     fn fetch(&self, request: DataRequest) -> NetworkFuture<'_, DataResponse> {
-        Box::pin(async move { RiggingNetwork::fetch(self, request).await.map_err(net_error) })
+        Box::pin(async move {
+            RiggingNetwork::fetch(self, request)
+                .await
+                .map_err(net_error)
+        })
     }
 
     fn open_websocket(&self, request: DataRequest) -> NetworkFuture<'_, WebSocket> {
@@ -553,11 +554,7 @@ impl Network for RiggingNetwork {
         Box::pin(async move {
             let response = self.read_file_url(&serialized).await.map_err(net_error)?;
             Ok(FileBody {
-                path: response
-                    .peer
-                    .remote_name
-                    .clone()
-                    .unwrap_or(fallback_path),
+                path: response.peer.remote_name.clone().unwrap_or(fallback_path),
                 bytes: response.body,
                 mime: response
                     .headers
@@ -575,11 +572,19 @@ impl Network for RiggingNetwork {
         } else {
             url.original.clone()
         };
-        Box::pin(async move { self.list_directory_url(&serialized).await.map_err(net_error) })
+        Box::pin(async move {
+            self.list_directory_url(&serialized)
+                .await
+                .map_err(net_error)
+        })
     }
 
     fn bind_udp(&self, request: UdpBindRequest) -> NetworkFuture<'_, UdpBind> {
-        Box::pin(async move { RiggingNetwork::bind_udp(self, request).await.map_err(net_error) })
+        Box::pin(async move {
+            RiggingNetwork::bind_udp(self, request)
+                .await
+                .map_err(net_error)
+        })
     }
 
     fn udp_allowed(&self) -> bool {
@@ -599,7 +604,11 @@ fn net_error(error: TransportError) -> NetError {
     }
 }
 
-async fn connect_tcp(host: &str, port: u16, udp_allowed: bool) -> Result<TcpStream, TransportError> {
+async fn connect_tcp(
+    host: &str,
+    port: u16,
+    udp_allowed: bool,
+) -> Result<TcpStream, TransportError> {
     // Name lookup stays inside Rigging. UDP DNS runs only when UDP is on.
     let addrs = if udp_allowed {
         dns_udp::resolve(host).await?
@@ -634,7 +643,6 @@ fn unix_peer(stream: &tokio::net::UnixStream, socket: &Path) -> Peer {
     }
     peer
 }
-
 
 fn is_document_fetch(request: &DataRequest) -> bool {
     for (name, value) in &request.headers {
@@ -853,8 +861,14 @@ mod tests {
             Some(path.to_str().unwrap())
         );
 
-        let listing = network.list_directory_url(&format!("file://{}", dir.display())).await.unwrap();
-        assert!(listing.entries.iter().any(|entry| entry.name == "page.html"));
+        let listing = network
+            .list_directory_url(&format!("file://{}", dir.display()))
+            .await
+            .unwrap();
+        assert!(listing
+            .entries
+            .iter()
+            .any(|entry| entry.name == "page.html"));
         let dir_page = network
             .read_file_url(&format!("file://{}", dir.display()))
             .await
@@ -909,6 +923,57 @@ mod tests {
         // An unbound client socket has no local pathname.
         assert_eq!(response.peer.local_name, None);
         assert!(response.peer.unix_uid.is_some());
+        server.await.unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_fetch_sends_host_when_the_url_carries_one() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let path = std::env::temp_dir().join("rigging-unix-host.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 2048];
+            let read = stream.read(&mut buf).await.unwrap();
+            let request = String::from_utf8_lossy(&buf[..read]).into_owned();
+            assert!(
+                request
+                    .lines()
+                    .any(|line| line.eq_ignore_ascii_case("Host: web-platform.test:8000")),
+                "{request}"
+            );
+            assert!(
+                request.starts_with("GET /js/builtins/Math.max.html "),
+                "{request}"
+            );
+            let body = b"ok";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.write_all(body).await.unwrap();
+        });
+
+        let mut policy = Policy::compass();
+        policy.tcp = false;
+        policy.tor = false;
+        policy.file = false;
+        policy.unix = true;
+        let network = RiggingNetwork::new(policy);
+        let url = format!(
+            "http::unix//web-platform.test:8000{}/js/builtins/Math.max.html",
+            path.display()
+        );
+        let response = network
+            .fetch(request_for(&url, "GET", vec![], vec![]))
+            .await
+            .unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"ok");
         server.await.unwrap();
         let _ = std::fs::remove_file(&path);
     }
@@ -999,7 +1064,12 @@ mod tests {
     async fn websocket_fails_closed() {
         let network = RiggingNetwork::new(Policy::compass());
         let error = network
-            .open_websocket(request_for("wss://example.com/socket", "GET", vec![], vec![]))
+            .open_websocket(request_for(
+                "wss://example.com/socket",
+                "GET",
+                vec![],
+                vec![],
+            ))
             .await
             .unwrap_err();
         assert!(error.to_string().contains("WebSocket"));
@@ -1167,7 +1237,10 @@ mod tests {
         assert_eq!(response.status, 200);
         let report = network.committed_load().expect("committed load");
         assert_eq!(report.egress, "unix");
-        assert_eq!(report.stored_url, ParsedUrl::parse(&url).unwrap().serialize());
+        assert_eq!(
+            report.stored_url,
+            ParsedUrl::parse(&url).unwrap().serialize()
+        );
         assert_eq!(report.chrome_url, report.stored_url);
         assert_eq!(report.host, None);
 
@@ -1186,7 +1259,11 @@ mod tests {
 
         let link = network.resolve_link(&url, "other").unwrap();
         assert_eq!(link.egress, "unix");
-        assert!(link.chrome_url.starts_with("http::unix///"), "{}", link.chrome_url);
+        assert!(
+            link.chrome_url.starts_with("http::unix///"),
+            "{}",
+            link.chrome_url
+        );
         server.abort();
         let _ = std::fs::remove_file(&path);
     }
@@ -1202,7 +1279,10 @@ mod tests {
         network.read_file_url(&url).await.unwrap();
         let report = network.committed_load().expect("file report");
         assert_eq!(report.egress, "file");
-        assert_eq!(report.chrome_url, ParsedUrl::parse(&url).unwrap().serialize_standard());
+        assert_eq!(
+            report.chrome_url,
+            ParsedUrl::parse(&url).unwrap().serialize_standard()
+        );
         assert!(!report.chrome_url.contains("::"));
     }
 
@@ -1261,9 +1341,7 @@ mod tests {
         sticky_off.tcp = true;
         sticky_off.sticky_host = false;
         network.set_policy(sticky_off);
-        let moved = network
-            .resolve_link("https://example.com/", "/")
-            .unwrap();
+        let moved = network.resolve_link("https://example.com/", "/").unwrap();
         assert_eq!(moved.egress, "tcp");
         assert_eq!(moved.chrome_url, "https::tcp//example.com/");
 
