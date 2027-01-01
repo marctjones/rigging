@@ -29,6 +29,35 @@ pub async fn exchange<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    let request = request_bytes(method, path_and_query, host_header, headers, body);
+    write_request(&mut stream, &request).await?;
+    read_response(&mut stream).await
+}
+
+/// Write one HTTP request. A named-pipe client closes this half before reading.
+pub async fn write_request<S>(stream: &mut S, request: &[u8]) -> Result<(), TransportError>
+where
+    S: AsyncWrite + Unpin,
+{
+    stream
+        .write_all(request)
+        .await
+        .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+    stream
+        .flush()
+        .await
+        .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+    Ok(())
+}
+
+/// Build the HTTP/1.1 request bytes used by [`exchange`].
+pub fn request_bytes(
+    method: &str,
+    path_and_query: &str,
+    host_header: Option<&str>,
+    headers: &[(String, Vec<u8>)],
+    body: &[u8],
+) -> Vec<u8> {
     let mut request = Vec::new();
     request.extend_from_slice(method.as_bytes());
     request.extend_from_slice(b" ");
@@ -60,17 +89,14 @@ where
     }
     request.extend_from_slice(b"Connection: close\r\n\r\n");
     request.extend_from_slice(body);
+    request
+}
 
-    stream
-        .write_all(&request)
-        .await
-        .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
-    stream
-        .flush()
-        .await
-        .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
-
-    read_response(&mut stream).await
+pub async fn read_http_response<S>(stream: &mut S) -> Result<HttpResponse, TransportError>
+where
+    S: AsyncRead + Unpin,
+{
+    read_response(stream).await
 }
 
 async fn read_response<S>(stream: &mut S) -> Result<HttpResponse, TransportError>

@@ -11,12 +11,15 @@ use std::sync::{Arc, RwLock};
 
 use tokio::sync::Mutex;
 
-use tokio::io::{AsyncRead, AsyncWrite};
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
 use crate::dns_tcp;
 use crate::dns_udp;
-use crate::http_exchange::{exchange, HttpResponse};
+use crate::http_exchange::{exchange, read_http_response, request_bytes, HttpResponse};
 use crate::pipe;
 use crate::policy::{select_egress_with_sticky, Policy, StickyHosts};
 use crate::types::TransportError;
@@ -353,14 +356,8 @@ impl RiggingNetwork {
             let send_host = url.host.is_some();
             if pipe::is_fifo(&endpoint) {
                 let _fifo_guard = FIFO_FETCH.lock().await;
-                let file = tokio::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&endpoint)
-                    .await
-                    .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
                 let response = self
-                    .speak(file, url, request, &path_and_query, send_host)
+                    .speak_fifo(&endpoint, url, request, &path_and_query, send_host)
                     .await?;
                 return Ok(finish(url, response, pipe::peer_for_pipe(&identity)));
             }
@@ -465,6 +462,59 @@ impl RiggingNetwork {
             let _ = (url, request);
             Err(TransportError::ConnectionFailed("Tor is not loaded".into()))
         }
+    }
+
+    /// A named pipe is one direction at a time. Write the request, close that
+    /// half, then read the response so the client cannot read its own bytes.
+    async fn speak_fifo(
+        &self,
+        endpoint: &Path,
+        url: &ParsedUrl,
+        request: &DataRequest,
+        path_and_query: &str,
+        send_host: bool,
+    ) -> Result<HttpResponse, TransportError> {
+        let host_header = if send_host {
+            url.host.as_deref().map(|host| match url.port {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_string(),
+            })
+        } else {
+            None
+        };
+        let bytes = request_bytes(
+            &request.method,
+            path_and_query,
+            host_header.as_deref(),
+            &request.headers,
+            &request.body,
+        );
+        let endpoint = endpoint.to_path_buf();
+        let response = tokio::task::spawn_blocking(move || {
+            use std::io::{Read, Write};
+            let mut writer = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&endpoint)
+                .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+            writer
+                .write_all(&bytes)
+                .and_then(|_| writer.flush())
+                .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+            drop(writer);
+            let mut reader = std::fs::OpenOptions::new()
+                .read(true)
+                .open(&endpoint)
+                .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+            let mut response = Vec::new();
+            reader
+                .read_to_end(&mut response)
+                .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+            Ok::<_, TransportError>(response)
+        })
+        .await
+        .map_err(|error| TransportError::ConnectionFailed(error.to_string()))??;
+        let mut reader = SliceReader(&response);
+        read_http_response(&mut reader).await
     }
 
     async fn speak<S>(
@@ -768,6 +818,21 @@ fn mime_for_path(path: &Path) -> String {
     .to_string()
 }
 
+struct SliceReader<'a>(&'a [u8]);
+
+impl AsyncRead for SliceReader<'_> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let n = std::cmp::min(buf.remaining(), self.0.len());
+        buf.put_slice(&self.0[..n]);
+        self.0 = &self.0[n..];
+        Poll::Ready(Ok(()))
+    }
+}
+
 /// Resolve a pipe URL to an endpoint and the HTTP path after it.
 ///
 /// A hosted URL keeps the test host. When the path names a FIFO or socket,
@@ -1063,14 +1128,13 @@ mod tests {
         assert!(std::fs::metadata(&path).unwrap().file_type().is_fifo());
         let server_path = path.clone();
         let server = tokio::task::spawn_blocking(move || {
-            let mut file = std::fs::OpenOptions::new()
+            let mut reader = std::fs::OpenOptions::new()
                 .read(true)
-                .write(true)
                 .open(&server_path)
                 .unwrap();
-            let mut buf = vec![0u8; 2048];
-            let read = file.read(&mut buf).unwrap();
-            let request = String::from_utf8_lossy(&buf[..read]).into_owned();
+            let mut request = Vec::new();
+            reader.read_to_end(&mut request).unwrap();
+            let request = String::from_utf8_lossy(&request).into_owned();
             assert!(
                 request
                     .lines()
@@ -1081,13 +1145,17 @@ mod tests {
                 request.starts_with("GET /js/builtins/Math.max.html "),
                 "{request}"
             );
+            let mut writer = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&server_path)
+                .unwrap();
             let body = b"ok";
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
-            file.write_all(response.as_bytes()).unwrap();
-            file.write_all(body).unwrap();
+            writer.write_all(response.as_bytes()).unwrap();
+            writer.write_all(body).unwrap();
         });
 
         let mut policy = Policy::compass();
