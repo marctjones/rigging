@@ -16,6 +16,9 @@ use std::sync::Mutex;
 #[derive(Debug, Clone)]
 pub struct ChromeView {
     pub url: String,
+    /// Chrome spelling of the hovered link, including the egress a click would use.
+    /// Empty when no link is under the pointer.
+    pub hover: String,
     pub title: String,
     pub tcp: bool,
     pub tor: bool,
@@ -52,6 +55,7 @@ thread_local! {
 /// Commands from the control socket, which runs on another thread.
 static PENDING_COMMANDS: Mutex<Vec<ChromeCommand>> = Mutex::new(Vec::new());
 static CURRENT_TITLE: Mutex<String> = Mutex::new(String::new());
+static HOVERED_HREF: Mutex<String> = Mutex::new(String::new());
 
 /// Install the host toolbar for the next headed window.
 pub fn install_host_chrome(chrome: Box<dyn HostChrome>) {
@@ -71,6 +75,20 @@ pub(crate) fn set_current_title(title: String) {
 
 pub(crate) fn current_title() -> String {
     CURRENT_TITLE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// Keep the latest hovered href Servo reported.
+pub(crate) fn set_hovered_href(href: Option<String>) {
+    *HOVERED_HREF
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = href.unwrap_or_default();
+}
+
+pub(crate) fn hovered_href() -> String {
+    HOVERED_HREF
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone()
@@ -131,7 +149,36 @@ pub(crate) fn chrome_url_for_view(stored: &str) -> String {
     chrome
 }
 
+/// Resolve the latest hovered href and return its chrome spelling.
+///
+/// The base is the committed stored URL when that report exists. Resolution
+/// uses the same parse, join, sticky-host, and policy path a click would use.
+#[cfg(feature = "servo")]
+pub(crate) fn chrome_hover_for_view(stored: &str) -> String {
+    let href = hovered_href();
+    if href.is_empty() {
+        set_current_hover(String::new(), String::new());
+        return String::new();
+    }
+    let base = crate::committed_load()
+        .map(|load| load.stored_url)
+        .filter(|url| !url.is_empty())
+        .unwrap_or_else(|| stored.to_string());
+    match crate::resolve_link(&base, &href) {
+        Ok(link) => {
+            set_current_hover(link.chrome_url.clone(), link.egress);
+            link.chrome_url
+        },
+        Err(_) => {
+            set_current_hover(String::new(), String::new());
+            String::new()
+        },
+    }
+}
+
 static CURRENT_CHROME_URL: Mutex<String> = Mutex::new(String::new());
+static CURRENT_HOVER_CHROME: Mutex<String> = Mutex::new(String::new());
+static CURRENT_HOVER_EGRESS: Mutex<String> = Mutex::new(String::new());
 
 #[cfg(feature = "servo")]
 pub(crate) fn set_current_chrome_url(url: String) {
@@ -144,6 +191,34 @@ pub(crate) fn set_current_chrome_url(url: String) {
 #[cfg(feature = "servo")]
 pub fn current_chrome_url() -> String {
     CURRENT_CHROME_URL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+#[cfg(feature = "servo")]
+pub(crate) fn set_current_hover(chrome: String, egress: String) {
+    *CURRENT_HOVER_CHROME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = chrome;
+    *CURRENT_HOVER_EGRESS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = egress;
+}
+
+/// Last chrome spelling resolved for the hovered link.
+#[cfg(feature = "servo")]
+pub fn current_hover_chrome() -> String {
+    CURRENT_HOVER_CHROME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// Egress a click on the hovered link would use.
+#[cfg(feature = "servo")]
+pub fn current_hover_egress() -> String {
+    CURRENT_HOVER_EGRESS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone()
@@ -165,4 +240,19 @@ pub(crate) fn clear_host_chrome() {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clear();
     set_current_chrome_url(String::new());
+    set_hovered_href(None);
+    set_current_hover(String::new(), String::new());
+}
+
+#[cfg(all(test, feature = "servo"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_hover_stays_empty() {
+        set_hovered_href(None);
+        assert_eq!(chrome_hover_for_view("https://example.com/"), "");
+        assert_eq!(current_hover_chrome(), "");
+        assert_eq!(current_hover_egress(), "");
+    }
 }

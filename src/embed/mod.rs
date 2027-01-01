@@ -107,7 +107,10 @@ pub use config::BrowserConfig;
 pub use events::{BrowserEvent, NavigationEvent, LoadState};
 pub use builder::BrowserBuilder;
 #[cfg(feature = "servo")]
-pub use chrome::{current_chrome_url, ChromeCommand, ChromeView, HostChrome};
+pub use chrome::{
+    current_chrome_url, current_hover_chrome, current_hover_egress, ChromeCommand, ChromeView,
+    HostChrome,
+};
 
 // Re-export transport types for convenience (servo feature only)
 #[cfg(feature = "servo")]

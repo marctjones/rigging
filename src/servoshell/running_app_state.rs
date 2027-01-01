@@ -605,7 +605,8 @@ impl WebViewDelegate for RunningAppState {
         )
     }
 
-    fn notify_status_text_changed(&self, webview: WebView, _status: Option<String>) {
+    fn notify_status_text_changed(&self, webview: WebView, status: Option<String>) {
+        crate::embed::chrome::set_hovered_href(status);
         self.window_for_webview_id(webview.id()).set_needs_update();
     }
 

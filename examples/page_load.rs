@@ -16,9 +16,16 @@ use rigging::{Policy, Transport};
 struct AddressBar;
 
 impl HostChrome for AddressBar {
+    fn toolbar_height(&self) -> f32 {
+        72.0
+    }
+
     fn draw(&mut self, ui: &mut rigging::egui::Ui, view: &ChromeView) -> Vec<ChromeCommand> {
-        ui.horizontal(|ui| {
+        ui.vertical(|ui| {
             ui.label(&view.url);
+            if !view.hover.is_empty() {
+                ui.label(&view.hover);
+            }
         });
         Vec::new()
     }

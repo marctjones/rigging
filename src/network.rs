@@ -1218,6 +1218,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hovered_standard_href_reports_the_chrome_spelling_a_click_would_use() {
+        let network = RiggingNetwork::new(Policy::compass());
+        let link = network
+            .resolve_link(
+                "https://example.com/",
+                "https://www.iana.org/help/example-domains",
+            )
+            .unwrap();
+        assert_eq!(link.stored_url, "https://www.iana.org/help/example-domains");
+        assert_eq!(link.egress, "tor");
+        assert_eq!(
+            link.chrome_url,
+            "https::tor//www.iana.org/help/example-domains"
+        );
+    }
+
+    #[tokio::test]
     async fn sticky_host_keeps_first_unix_record_from_changing_policy_map() {
         // Policy selection with a Tor-first record is covered in policy tests.
         // A Compass network with sticky host on refuses a later TCP candidate

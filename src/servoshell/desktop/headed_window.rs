@@ -209,14 +209,13 @@ impl Window {
     fn chrome_view(&self, window: &ServoShellWindow) -> ChromeView {
         let webview = window.active_webview();
         let policy = crate::current_policy().unwrap_or_else(crate::Policy::compass);
+        let stored = webview
+            .as_ref()
+            .and_then(|webview| webview.url().map(|url| url.as_str().to_string()))
+            .unwrap_or_default();
         ChromeView {
-            url: {
-                let stored = webview
-                    .as_ref()
-                    .and_then(|webview| webview.url().map(|url| url.as_str().to_string()))
-                    .unwrap_or_default();
-                chrome::chrome_url_for_view(&stored)
-            },
+            url: chrome::chrome_url_for_view(&stored),
+            hover: chrome::chrome_hover_for_view(&stored),
             title: webview
                 .as_ref()
                 .and_then(|webview| webview.page_title().map(|title| title.to_string()))
