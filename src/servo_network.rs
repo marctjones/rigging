@@ -9,7 +9,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
-use servo::net::network_hook::{self, DataRequest, DataResponse, Network, ParsedUrl, Peer};
+use servo::net::network_hook::{
+    self, DataRequest, DataResponse, Network, ParsedUrl, Peer, WebSocket, WebSocketMessage,
+};
 
 use crate::network::RiggingNetwork;
 use crate::policy::Policy;
@@ -53,14 +55,14 @@ impl Network for ServoNetwork {
     fn open_websocket(
         &self,
         request: DataRequest,
-    ) -> Pin<Box<dyn Future<Output = Result<DataResponse, String>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<WebSocket, String>> + Send + '_>> {
         Box::pin(async move {
-            // A successful open would still need a live stream. Rigging cannot
-            // return that stream, so the open stays refused.
-            match self.inner.open_websocket(request_from_servo(request)).await {
-                Ok(_) => Err("WebSocket stream is not available".into()),
-                Err(error) => Err(error.to_string()),
-            }
+            let socket = self
+                .inner
+                .open_websocket(request_from_servo(request))
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(websocket_to_servo(socket))
         })
     }
 
@@ -149,6 +151,59 @@ fn parsed_from_servo(url: &ParsedUrl) -> crate::ParsedUrl {
         path: url.path.clone(),
         query: url.query.clone(),
         fragment: url.fragment.clone(),
+    }
+}
+
+/// Servo and Rigging each compile the contract, so the live handles are distinct types.
+fn websocket_to_servo(socket: crate::WebSocket) -> WebSocket {
+    use futures::StreamExt;
+    let (to_network, mut from_engine, to_engine, from_network) = WebSocket::channels();
+    let url = socket.url.clone();
+    let protocol = socket.protocol.clone();
+    let headers = socket.headers.clone();
+    let peer = peer_to_servo(socket.peer.clone());
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                incoming = socket.recv() => {
+                    match incoming {
+                        Ok(Some(message)) => {
+                            if to_engine.unbounded_send(message_to_servo(message)).is_err() {
+                                break;
+                            }
+                        }
+                        Ok(None) | Err(_) => break,
+                    }
+                }
+                outgoing = from_engine.next() => {
+                    match outgoing {
+                        Some(message) => {
+                            if socket.send(message_from_servo(message)).await.is_err() {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+    });
+    WebSocket::from_parts(url, protocol, headers, peer, to_network, from_network)
+}
+
+fn message_to_servo(message: crate::WebSocketMessage) -> WebSocketMessage {
+    match message {
+        crate::WebSocketMessage::Text(text) => WebSocketMessage::Text(text),
+        crate::WebSocketMessage::Binary(bytes) => WebSocketMessage::Binary(bytes),
+        crate::WebSocketMessage::Close { code, reason } => WebSocketMessage::Close { code, reason },
+    }
+}
+
+fn message_from_servo(message: WebSocketMessage) -> crate::WebSocketMessage {
+    match message {
+        WebSocketMessage::Text(text) => crate::WebSocketMessage::Text(text),
+        WebSocketMessage::Binary(bytes) => crate::WebSocketMessage::Binary(bytes),
+        WebSocketMessage::Close { code, reason } => crate::WebSocketMessage::Close { code, reason },
     }
 }
 
