@@ -77,6 +77,7 @@
 // Transport layer modules
 pub mod dns_tcp;
 pub mod dns_udp;
+pub mod hosts;
 pub mod http_exchange;
 pub mod network;
 pub mod parsed_url;

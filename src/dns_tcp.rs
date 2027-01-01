@@ -16,6 +16,9 @@ pub async fn resolve(host: &str) -> Result<Vec<IpAddr>, TransportError> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(vec![ip]);
     }
+    if let Some(ip) = crate::hosts::lookup(host) {
+        return Ok(vec![ip]);
+    }
 
     let servers = nameservers()?;
     let mut last_error = TransportError::ConnectionFailed("no DNS server answered over TCP".into());
@@ -235,6 +238,20 @@ mod tests {
     #[tokio::test]
     async fn ip_literal_skips_dns() {
         let addrs = resolve("127.0.0.1").await.unwrap();
+        assert_eq!(addrs, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+    }
+
+    #[tokio::test]
+    async fn host_file_skips_dns() {
+        let _guard = crate::hosts::ENV_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("rigging-dns-hosts-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("hosts");
+        std::fs::write(&path, "127.0.0.1 web-platform.test\n").unwrap();
+        std::env::set_var("HOST_FILE", &path);
+        let addrs = resolve("web-platform.test").await.unwrap();
+        std::env::remove_var("HOST_FILE");
+        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(addrs, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
     }
 }

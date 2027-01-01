@@ -17,6 +17,9 @@ pub async fn resolve(host: &str) -> Result<Vec<IpAddr>, TransportError> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(vec![ip]);
     }
+    if let Some(ip) = crate::hosts::lookup(host) {
+        return Ok(vec![ip]);
+    }
     let servers = nameservers()?;
     let mut last_error = TransportError::ConnectionFailed("no DNS server answered over UDP".into());
     for server in servers {
