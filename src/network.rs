@@ -342,21 +342,11 @@ impl RiggingNetwork {
         url: &ParsedUrl,
         request: &DataRequest,
     ) -> Result<DataResponse, TransportError> {
-        let name = pipe::pipe_name(url)?;
         #[cfg(unix)]
         {
-            let (endpoint, http_path) = if url.host.is_some() {
-                (pipe::endpoint_path(&name), pipe::http_path(url, &name))
-            } else {
-                pipe::navigate_pipe_path(&url.path)?
-            };
-            // Identity is the pipe name or the pipe path, never the remaining HTTP path.
-            let identity = if url.host.is_some() {
-                name.clone()
-            } else {
-                endpoint.to_string_lossy().into_owned()
-            };
+            let (endpoint, http_path, identity) = pipe_target(url)?;
             let path_and_query = path_and_query(&http_path, url.query.as_deref());
+            let send_host = url.host.is_some();
             if pipe::is_fifo(&endpoint) {
                 let file = tokio::fs::OpenOptions::new()
                     .read(true)
@@ -365,7 +355,7 @@ impl RiggingNetwork {
                     .await
                     .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
                 let response = self
-                    .speak(file, url, request, &path_and_query, false)
+                    .speak(file, url, request, &path_and_query, send_host)
                     .await?;
                 return Ok(finish(url, response, pipe::peer_for_pipe(&identity)));
             }
@@ -373,13 +363,14 @@ impl RiggingNetwork {
                 .await
                 .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
             let response = self
-                .speak(stream, url, request, &path_and_query, false)
+                .speak(stream, url, request, &path_and_query, send_host)
                 .await?;
             Ok(finish(url, response, pipe::peer_for_pipe(&identity)))
         }
         #[cfg(windows)]
         {
             use tokio::net::windows::named_pipe::ClientOptions;
+            let name = pipe::pipe_name(url)?;
             let endpoint = pipe::endpoint_path(&name);
             let http_path = pipe::http_path(url, &name);
             let path_and_query = path_and_query(&http_path, url.query.as_deref());
@@ -387,13 +378,13 @@ impl RiggingNetwork {
                 .open(endpoint.as_os_str())
                 .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
             let response = self
-                .speak(stream, url, request, &path_and_query, false)
+                .speak(stream, url, request, &path_and_query, url.host.is_some())
                 .await?;
             Ok(finish(url, response, pipe::peer_for_pipe(&name)))
         }
         #[cfg(not(any(unix, windows)))]
         {
-            let _ = (url, request, name);
+            let _ = (url, request);
             Err(TransportError::ConnectionFailed(
                 "named pipes are unavailable".into(),
             ))
@@ -772,6 +763,28 @@ fn mime_for_path(path: &Path) -> String {
     .to_string()
 }
 
+/// Resolve a pipe URL to an endpoint and the HTTP path after it.
+///
+/// A hosted URL keeps the test host. When the path names a FIFO or socket,
+/// that endpoint wins over treating the host as the pipe name.
+#[cfg(unix)]
+fn pipe_target(url: &ParsedUrl) -> Result<(PathBuf, String, String), TransportError> {
+    if let Ok((endpoint, http_path)) = pipe::navigate_pipe_path(&url.path) {
+        let identity = endpoint.to_string_lossy().into_owned();
+        return Ok((endpoint, http_path, identity));
+    }
+    if url.host.is_some() {
+        let name = pipe::pipe_name(url)?;
+        let endpoint = pipe::endpoint_path(&name);
+        let http_path = pipe::http_path(url, &name);
+        return Ok((endpoint, http_path, name));
+    }
+    pipe::navigate_pipe_path(&url.path).map(|(endpoint, http_path)| {
+        let identity = endpoint.to_string_lossy().into_owned();
+        (endpoint, http_path, identity)
+    })
+}
+
 #[cfg(unix)]
 fn navigate_unix(path: &str) -> Result<(PathBuf, String), TransportError> {
     use std::os::unix::fs::FileTypeExt;
@@ -966,6 +979,58 @@ mod tests {
         let network = RiggingNetwork::new(policy);
         let url = format!(
             "http::unix//web-platform.test:8000{}/js/builtins/Math.max.html",
+            path.display()
+        );
+        let response = network
+            .fetch(request_for(&url, "GET", vec![], vec![]))
+            .await
+            .unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"ok");
+        server.await.unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pipe_fetch_sends_host_when_the_url_carries_one() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let path = std::env::temp_dir().join("rigging-pipe-host.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 2048];
+            let read = stream.read(&mut buf).await.unwrap();
+            let request = String::from_utf8_lossy(&buf[..read]).into_owned();
+            assert!(
+                request
+                    .lines()
+                    .any(|line| line.eq_ignore_ascii_case("Host: web-platform.test:8000")),
+                "{request}"
+            );
+            assert!(
+                request.starts_with("GET /js/builtins/Math.max.html "),
+                "{request}"
+            );
+            let body = b"ok";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.write_all(body).await.unwrap();
+        });
+
+        let mut policy = Policy::compass();
+        policy.tcp = false;
+        policy.tor = false;
+        policy.file = false;
+        policy.unix = false;
+        policy.pipe = true;
+        let network = RiggingNetwork::new(policy);
+        let url = format!(
+            "http::pipe//web-platform.test:8000{}/js/builtins/Math.max.html",
             path.display()
         );
         let response = network

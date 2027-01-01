@@ -122,7 +122,7 @@ impl ParsedUrl {
         }
 
         if path_part.starts_with('/') {
-            next.path = keep_unix_socket_prefix(self, path_part);
+            next.path = keep_local_endpoint_prefix(self, path_part);
             next.original = next.serialize();
             return Ok(next);
         }
@@ -145,18 +145,18 @@ impl ParsedUrl {
     ///
     /// `about:`, `data:`, `blob:`, and `javascript:` keep their WHATWG
     /// cannot-be-a-base spelling, so `about:blank` stays `about:blank`.
-    /// A hosted Unix URL keeps the test host and drops the socket path, so
-    /// the page view is the ordinary HTTP URL.
+    /// A hosted Unix or pipe URL keeps the test host and drops the local
+    /// endpoint path, so the page view is the ordinary HTTP URL.
     pub fn serialize_standard(&self) -> String {
         self.serialize_with_path(&self.page_path())
     }
 
-    /// Path the page sees. The stored path still names a Unix socket.
+    /// Path the page sees. The stored path still names a Unix socket or pipe.
     pub fn page_path(&self) -> String {
         if self.host.is_none() {
             return self.path.clone();
         }
-        let Some(prefix) = unix_socket_prefix(self) else {
+        let Some(prefix) = local_endpoint_prefix(self) else {
             return self.path.clone();
         };
         let rest = self.path.strip_prefix(&prefix).unwrap_or("");
@@ -395,12 +395,12 @@ fn split_query(input: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// Keep the Unix socket prefix when an absolute path would otherwise drop it.
+/// Keep the Unix socket or pipe prefix when an absolute path would otherwise drop it.
 ///
 /// A document at `/tmp/app.sock/page.html` that loads `/resources/testharness.js`
 /// must stay on `/tmp/app.sock`. Relative joins already keep that prefix.
-fn keep_unix_socket_prefix(base: &ParsedUrl, absolute: &str) -> String {
-    let Some(prefix) = unix_socket_prefix(base) else {
+fn keep_local_endpoint_prefix(base: &ParsedUrl, absolute: &str) -> String {
+    let Some(prefix) = local_endpoint_prefix(base) else {
         return absolute.to_string();
     };
     if absolute == prefix || absolute.starts_with(&format!("{prefix}/")) {
@@ -419,8 +419,9 @@ fn keep_unix_socket_prefix(base: &ParsedUrl, absolute: &str) -> String {
     }
 }
 
-fn unix_socket_prefix(url: &ParsedUrl) -> Option<String> {
-    if url.egress.as_deref() != Some("unix") {
+fn local_endpoint_prefix(url: &ParsedUrl) -> Option<String> {
+    let egress = url.egress.as_deref()?;
+    if egress != "unix" && egress != "pipe" {
         return None;
     }
     #[cfg(unix)]
@@ -431,7 +432,13 @@ fn unix_socket_prefix(url: &ParsedUrl) -> Option<String> {
         let mut candidate = std::path::PathBuf::from(path);
         loop {
             if let Ok(metadata) = std::fs::metadata(&candidate) {
-                if metadata.file_type().is_socket() {
+                let file_type = metadata.file_type();
+                let matched = if egress == "unix" {
+                    file_type.is_socket()
+                } else {
+                    file_type.is_fifo() || file_type.is_socket()
+                };
+                if matched {
                     return Some(candidate.to_string_lossy().into_owned());
                 }
             }
@@ -583,6 +590,43 @@ mod tests {
             format!("http::unix//web-platform.test:8000{socket}/js/builtins/Math.max.html")
         );
         assert_eq!(hosted.page_path(), "/js/builtins/Math.max.html");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn absolute_join_keeps_pipe_prefix_and_page_view() {
+        let path =
+            std::env::temp_dir().join(format!("rigging-pipe-join-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let endpoint = path.to_str().unwrap();
+        let hosted = ParsedUrl::parse(&format!(
+            "http::pipe//web-platform.test:8000{endpoint}/js/builtins/Math.max.html"
+        ))
+        .unwrap();
+        let runner = hosted.join("/testharness_runner.html").unwrap();
+        assert_eq!(runner.egress.as_deref(), Some("pipe"));
+        assert_eq!(runner.host.as_deref(), Some("web-platform.test"));
+        assert_eq!(runner.port, Some(8000));
+        assert_eq!(runner.path, format!("{endpoint}/testharness_runner.html"));
+        let script = hosted.join("/resources/testharness.js").unwrap();
+        assert_eq!(script.path, format!("{endpoint}/resources/testharness.js"));
+        assert_eq!(
+            hosted.serialize_standard(),
+            "http://web-platform.test:8000/js/builtins/Math.max.html"
+        );
+        assert_eq!(
+            hosted.serialize(),
+            format!("http::pipe//web-platform.test:8000{endpoint}/js/builtins/Math.max.html")
+        );
+        assert_eq!(
+            hosted.chrome_display("pipe"),
+            format!("http::pipe//web-platform.test:8000{endpoint}/js/builtins/Math.max.html")
+        );
+        assert_eq!(hosted.page_path(), "/js/builtins/Math.max.html");
+        let named = ParsedUrl::parse("http::pipe//myapp/api").unwrap();
+        assert_eq!(named.join("/other").unwrap().path, "/other");
         let _ = std::fs::remove_file(&path);
     }
 
