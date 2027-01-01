@@ -387,7 +387,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -1160,9 +1160,9 @@ checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
 
 [[package]]
 name = "bytes"
-version = "1.11.0"
+version = "1.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b35204fbdc0b3f4446b89fc1ac2cf84a8a68971995d0bf2e925ec7cd960f9cb3"
+checksum = "1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33"
 dependencies = [
  "serde",
 ]
@@ -1588,9 +1588,9 @@ dependencies = [
 
 [[package]]
 name = "cookie"
-version = "0.18.1"
+version = "0.18.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ddef33a339a91ea89fb53151bd0a4689cfce27055c291dfa69945475d22c747"
+checksum = "6d1051564d50bd034562c2205b1757823903e6bdf5f9cc4b0bb1d3d757889010"
 dependencies = [
  "time",
  "version_check",
@@ -1868,7 +1868,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.10",
+ "syn 2.0.111",
 ]
 
 [[package]]
@@ -2140,7 +2140,7 @@ dependencies = [
  "quote",
  "sha3",
  "strum",
- "syn 3.0.10",
+ "syn 2.0.111",
  "unicode-ident",
  "void",
 ]
@@ -2794,7 +2794,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7318,7 +7318,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8428,7 +8428,7 @@ dependencies = [
  "accesskit",
  "arboard",
  "bitflags 2.13.2",
- "cookie 0.18.1",
+ "cookie 0.18.4",
  "crossbeam-channel",
  "dpi",
  "env_logger",
@@ -8780,7 +8780,7 @@ dependencies = [
  "bitflags 2.13.2",
  "bytes",
  "content-security-policy",
- "cookie 0.18.1",
+ "cookie 0.18.4",
  "crossbeam-channel",
  "euclid",
  "http",
@@ -8910,7 +8910,7 @@ name = "servo-hyper-serde"
 version = "0.9.0"
 source = "git+https://github.com/marctjones/servo.git?rev=aed80bf9c94e4264187cd73afc8b74725fb89de6#aed80bf9c94e4264187cd73afc8b74725fb89de6"
 dependencies = [
- "cookie 0.18.1",
+ "cookie 0.18.4",
  "headers",
  "http",
  "hyper",
@@ -9038,7 +9038,7 @@ dependencies = [
  "atomic_refcell",
  "bytes",
  "content-security-policy",
- "cookie 0.18.1",
+ "cookie 0.18.4",
  "crossbeam-channel",
  "data-url",
  "encoding_rs",
@@ -9262,7 +9262,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "content-security-policy",
- "cookie 0.18.1",
+ "cookie 0.18.4",
  "crossbeam-channel",
  "data-url",
  "fst",
@@ -9329,7 +9329,7 @@ source = "git+https://github.com/marctjones/servo.git?rev=aed80bf9c94e4264187cd7
 dependencies = [
  "bytes",
  "content-security-policy",
- "cookie 0.18.1",
+ "cookie 0.18.4",
  "crossbeam-channel",
  "data-url",
  "headers",
@@ -9501,7 +9501,7 @@ dependencies = [
  "bytes",
  "chardetng",
  "content-security-policy",
- "cookie 0.18.1",
+ "cookie 0.18.4",
  "crossbeam-channel",
  "cssparser 0.38.0",
  "data-url",
@@ -9784,7 +9784,7 @@ version = "0.9.0"
 source = "git+https://github.com/marctjones/servo.git?rev=aed80bf9c94e4264187cd73afc8b74725fb89de6#aed80bf9c94e4264187cd73afc8b74725fb89de6"
 dependencies = [
  "base64 0.23.1",
- "cookie 0.18.1",
+ "cookie 0.18.4",
  "crossbeam-channel",
  "euclid",
  "http",
@@ -10842,7 +10842,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.7",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -13311,7 +13311,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -13879,7 +13879,7 @@ checksum = "728b7d4c8ec8d81cab295e0b5b8a4c263c0d41a785fb8f8c4df284e5411140a2"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
- "cookie 0.18.1",
+ "cookie 0.18.4",
  "crossbeam-channel",
  "dirs 6.0.0",
  "dpi",
