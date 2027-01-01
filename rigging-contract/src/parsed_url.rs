@@ -145,7 +145,31 @@ impl ParsedUrl {
     ///
     /// `about:`, `data:`, `blob:`, and `javascript:` keep their WHATWG
     /// cannot-be-a-base spelling, so `about:blank` stays `about:blank`.
+    /// A hosted Unix URL keeps the test host and drops the socket path, so
+    /// the page view is the ordinary HTTP URL.
     pub fn serialize_standard(&self) -> String {
+        self.serialize_with_path(&self.page_path())
+    }
+
+    /// Path the page sees. The stored path still names a Unix socket.
+    pub fn page_path(&self) -> String {
+        if self.host.is_none() {
+            return self.path.clone();
+        }
+        let Some(prefix) = unix_socket_prefix(self) else {
+            return self.path.clone();
+        };
+        let rest = self.path.strip_prefix(&prefix).unwrap_or("");
+        if rest.is_empty() {
+            "/".into()
+        } else if rest.starts_with('/') {
+            rest.to_string()
+        } else {
+            format!("/{rest}")
+        }
+    }
+
+    fn serialize_with_path(&self, path: &str) -> String {
         if cannot_be_a_base_scheme(&self.scheme) {
             return serialize_cannot_be_a_base(self);
         }
@@ -176,12 +200,12 @@ impl ParsedUrl {
         } else {
             out.push_str("//");
         }
-        if self.path.is_empty() {
+        if path.is_empty() {
             if self.host.is_some() {
                 out.push('/');
             }
         } else {
-            out.push_str(&self.path);
+            out.push_str(path);
         }
         if let Some(query) = &self.query {
             out.push('?');
@@ -221,13 +245,15 @@ impl ParsedUrl {
     }
 
     /// Pinned form when egress is present; otherwise the standard form.
+    ///
+    /// The stored Unix path keeps the socket. The page view does not.
     pub fn serialize(&self) -> String {
         let Some(egress) = &self.egress else {
             return self.serialize_standard();
         };
-        let standard = self.serialize_standard();
+        let stored = self.serialize_with_path(&self.path);
         let prefix = format!("{}:", self.scheme);
-        let rest = standard.strip_prefix(&prefix).unwrap_or(&standard);
+        let rest = stored.strip_prefix(&prefix).unwrap_or(&stored);
         format!("{}::{}{}", self.scheme, egress, rest)
     }
 
@@ -544,6 +570,19 @@ mod tests {
         assert_eq!(runner.host.as_deref(), Some("web-platform.test"));
         assert_eq!(runner.port, Some(8000));
         assert_eq!(runner.path, format!("{socket}/testharness_runner.html"));
+        assert_eq!(
+            hosted.serialize_standard(),
+            "http://web-platform.test:8000/js/builtins/Math.max.html"
+        );
+        assert_eq!(
+            hosted.serialize(),
+            format!("http::unix//web-platform.test:8000{socket}/js/builtins/Math.max.html")
+        );
+        assert_eq!(
+            hosted.chrome_display("unix"),
+            format!("http::unix//web-platform.test:8000{socket}/js/builtins/Math.max.html")
+        );
+        assert_eq!(hosted.page_path(), "/js/builtins/Math.max.html");
         let _ = std::fs::remove_file(&path);
     }
 
