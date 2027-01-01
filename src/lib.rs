@@ -78,8 +78,11 @@
 pub mod dns_tcp;
 pub mod dns_udp;
 pub mod hosts;
+pub mod http_client;
 pub mod http_exchange;
 pub mod network;
+pub mod tls;
+pub mod websocket;
 pub mod parsed_url;
 pub mod peer;
 pub mod pipe;
@@ -113,10 +116,11 @@ pub mod servoshell;
 pub use network::{
     egress_counts, reset_egress_counts, CommittedLoad, EgressCounts, ResolvedLink, RiggingNetwork,
 };
+pub use tls::{current_tls_trust, set_tls_trust, TlsTrust};
 pub use policy::{select_egress, select_egress_with_sticky, Policy, StickyHosts};
 pub use rigging_contract::{
     DataRequest, DataResponse, DirectoryEntry, DirectoryListing, FileBody, NetError, Network,
-    NetworkFuture, ParsedUrl, Peer, UdpBind, UdpBindRequest, WebSocket,
+    NetworkFuture, ParsedUrl, Peer, UdpBind, UdpBindRequest, WebSocket, WebSocketMessage,
 };
 pub use transport_url::TransportUrl;
 pub use types::{Transport, TransportChain, TransportError};

@@ -5,9 +5,10 @@
 //! Rigging network. Servo asks for bytes. This module parses, applies policy,
 //! opens the chosen egress, and performs HTTP or a file read.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::RwLock;
 
 use tokio::sync::Mutex;
 
@@ -16,11 +17,14 @@ use tokio::net::TcpStream;
 
 use crate::dns_tcp;
 use crate::dns_udp;
-use crate::http_exchange::{exchange, read_http_response, request_bytes, HttpResponse};
+use crate::http_client::exchange_on_stream;
+use crate::http_exchange::{read_http_response, request_bytes, HttpResponse};
 use crate::pipe;
 use crate::policy::{select_egress_with_sticky, Policy, StickyHosts};
+use crate::tls::tls_connect;
 use crate::types::TransportError;
 use crate::udp;
+use crate::websocket::open_on_stream;
 use crate::{
     DataRequest, DataResponse, DirectoryEntry, DirectoryListing, FileBody, NetError, Network,
     NetworkFuture, ParsedUrl, Peer, UdpBind, UdpBindRequest, WebSocket,
@@ -105,6 +109,10 @@ pub struct RiggingNetwork {
     policy: RwLock<Policy>,
     sticky: RwLock<StickyHosts>,
     committed: RwLock<Option<CommittedLoad>>,
+    /// Unix sockets and pipes already used for a host and port.
+    local_endpoints: RwLock<HashMap<(String, u16), PathBuf>>,
+    /// Last local endpoint used for a host, so a later port can find a sibling.
+    host_endpoints: RwLock<HashMap<String, (u16, PathBuf)>>,
     #[cfg(feature = "tor")]
     tor: crate::tor_connector::TorConnector,
 }
@@ -115,6 +123,8 @@ impl RiggingNetwork {
             policy: RwLock::new(policy),
             sticky: RwLock::new(StickyHosts::default()),
             committed: RwLock::new(None),
+            local_endpoints: RwLock::new(HashMap::new()),
+            host_endpoints: RwLock::new(HashMap::new()),
             #[cfg(feature = "tor")]
             tor: crate::tor_connector::TorConnector::new(),
         }
@@ -321,14 +331,20 @@ impl RiggingNetwork {
     ) -> Result<DataResponse, TransportError> {
         #[cfg(unix)]
         {
-            let (socket, http_path) = navigate_unix(&url.path)?;
+            let (socket, http_path) = self.resolve_unix(url)?;
             let stream = tokio::net::UnixStream::connect(&socket)
                 .await
                 .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
             let peer = unix_peer(&stream, &socket);
             let path_and_query = path_and_query(&http_path, url.query.as_deref());
             let response = self
-                .speak(stream, url, request, &path_and_query, url.host.is_some())
+                .speak_maybe_tls(
+                    stream,
+                    url,
+                    request,
+                    &path_and_query,
+                    url.host.is_some(),
+                )
                 .await?;
             Ok(finish(url, response, peer))
         }
@@ -348,21 +364,25 @@ impl RiggingNetwork {
     ) -> Result<DataResponse, TransportError> {
         #[cfg(unix)]
         {
-            let (endpoint, http_path, identity) = pipe_target(url)?;
+            let (endpoint, http_path, identity) = self.resolve_pipe(url)?;
             let path_and_query = path_and_query(&http_path, url.query.as_deref());
             let send_host = url.host.is_some();
             if pipe::is_fifo(&endpoint) {
                 let _fifo_guard = FIFO_FETCH.lock().await;
-                let response = self
-                    .speak_fifo(&endpoint, url, request, &path_and_query, send_host)
-                    .await?;
+                let response = if needs_tls(url) {
+                    self.speak_fifo_tls(&endpoint, url, request, &path_and_query, send_host)
+                        .await?
+                } else {
+                    self.speak_fifo(&endpoint, url, request, &path_and_query, send_host)
+                        .await?
+                };
                 return Ok(finish(url, response, pipe::peer_for_pipe(&identity)));
             }
             let stream = tokio::net::UnixStream::connect(&endpoint)
                 .await
                 .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
             let response = self
-                .speak(stream, url, request, &path_and_query, send_host)
+                .speak_maybe_tls(stream, url, request, &path_and_query, send_host)
                 .await?;
             Ok(finish(url, response, pipe::peer_for_pipe(&identity)))
         }
@@ -377,7 +397,7 @@ impl RiggingNetwork {
                 .open(endpoint.as_os_str())
                 .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
             let response = self
-                .speak(stream, url, request, &path_and_query, url.host.is_some())
+                .speak_maybe_tls(stream, url, request, &path_and_query, url.host.is_some())
                 .await?;
             Ok(finish(url, response, pipe::peer_for_pipe(&name)))
         }
@@ -403,15 +423,9 @@ impl RiggingNetwork {
         let stream = connect_tcp(host, port, self.policy().udp).await?;
         let peer_addr = stream.peer_addr().ok();
         let path_and_query = path_and_query(&url.path, url.query.as_deref());
-        let tls = url.scheme == "https" || url.scheme == "wss";
-        let response = if tls {
-            let tls_stream = tls_connect(stream, host).await?;
-            self.speak(tls_stream, url, request, &path_and_query, true)
-                .await?
-        } else {
-            self.speak(stream, url, request, &path_and_query, true)
-                .await?
-        };
+        let response = self
+            .speak_maybe_tls(stream, url, request, &path_and_query, true)
+            .await?;
         let mut peer = Peer {
             remote_name: Some(host.to_string()),
             port: Some(port),
@@ -436,15 +450,9 @@ impl RiggingNetwork {
             let port = port_for(url);
             let stream = self.tor.connect(host, port).await?;
             let path_and_query = path_and_query(&url.path, url.query.as_deref());
-            let tls = url.scheme == "https" || url.scheme == "wss";
-            let response = if tls {
-                let tls_stream = tls_connect(stream, host).await?;
-                self.speak(tls_stream, url, request, &path_and_query, true)
-                    .await?
-            } else {
-                self.speak(stream, url, request, &path_and_query, true)
-                    .await?
-            };
+            let response = self
+                .speak_maybe_tls(stream, url, request, &path_and_query, true)
+                .await?;
             Ok(finish(
                 url,
                 response,
@@ -510,7 +518,22 @@ impl RiggingNetwork {
         read_http_response(&mut reader).await
     }
 
-    async fn speak<S>(
+    /// HTTPS and WSS on a FIFO need a duplex stream so TLS can handshake.
+    #[cfg(unix)]
+    async fn speak_fifo_tls(
+        &self,
+        endpoint: &Path,
+        url: &ParsedUrl,
+        request: &DataRequest,
+        path_and_query: &str,
+        send_host: bool,
+    ) -> Result<HttpResponse, TransportError> {
+        let file = open_fifo_duplex(endpoint).await?;
+        self.speak_maybe_tls(file, url, request, path_and_query, send_host)
+            .await
+    }
+
+    async fn speak_maybe_tls<S>(
         &self,
         stream: S,
         url: &ParsedUrl,
@@ -519,23 +542,49 @@ impl RiggingNetwork {
         send_host: bool,
     ) -> Result<HttpResponse, TransportError>
     where
-        S: AsyncRead + AsyncWrite + Unpin,
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let host_header = if send_host {
-            url.host.as_deref().map(|host| match url.port {
-                Some(port) => format!("{host}:{port}"),
-                None => host.to_string(),
-            })
+        if needs_tls(url) {
+            let server_name = tls_server_name(url)?;
+            let session = tls_connect(stream, server_name, true).await?;
+            self.speak(
+                session.stream,
+                url,
+                request,
+                path_and_query,
+                send_host,
+                session.http2,
+            )
+            .await
         } else {
-            None
-        };
-        exchange(
+            self.speak(stream, url, request, path_and_query, send_host, false)
+                .await
+        }
+    }
+
+    async fn speak<S>(
+        &self,
+        stream: S,
+        url: &ParsedUrl,
+        request: &DataRequest,
+        path_and_query: &str,
+        send_host: bool,
+        http2: bool,
+    ) -> Result<HttpResponse, TransportError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let host_header = host_header_for(url, send_host);
+        let scheme = if needs_tls(url) { "https" } else { "http" };
+        exchange_on_stream(
             stream,
+            http2,
             &request.method,
             path_and_query,
             host_header.as_deref(),
             &request.headers,
             &request.body,
+            scheme,
         )
         .await
     }
@@ -560,13 +609,282 @@ impl RiggingNetwork {
         Ok(bound)
     }
 
-    /// WebSockets fail closed until the Servo hook can open them through Rigging.
+    /// Open a WebSocket on the same egress the page would use.
     pub async fn open_websocket(&self, request: DataRequest) -> Result<WebSocket, TransportError> {
-        let url = ParsedUrl::parse(&request.url)?;
-        self.choose_egress(&url)?;
-        Err(TransportError::NotAvailable(
-            "WebSocket is not available".into(),
-        ))
+        let url = if request.parsed_url.scheme.is_empty() {
+            ParsedUrl::parse(&request.url)?
+        } else {
+            request.parsed_url.clone()
+        };
+        let egress = self.choose_egress(&url)?;
+        record_egress(&egress);
+        log::info!("websocket used {egress}");
+        match egress.as_str() {
+            "unix" => self.websocket_unix(&url, &request).await,
+            "pipe" => self.websocket_pipe(&url, &request).await,
+            "tcp" => self.websocket_tcp(&url, &request).await,
+            "tor" => self.websocket_tor(&url, &request).await,
+            other => Err(TransportError::NotAvailable(other.to_string())),
+        }
+    }
+
+    async fn websocket_tcp(
+        &self,
+        url: &ParsedUrl,
+        request: &DataRequest,
+    ) -> Result<WebSocket, TransportError> {
+        let host = url
+            .host
+            .as_deref()
+            .ok_or_else(|| TransportError::ConnectionFailed("TCP egress needs a host".into()))?;
+        let port = port_for(url);
+        let stream = connect_tcp(host, port, self.policy().udp).await?;
+        let peer_addr = stream.peer_addr().ok();
+        let mut peer = Peer {
+            remote_name: Some(host.to_string()),
+            port: Some(port),
+            ..Peer::absent()
+        };
+        if let Some(addr) = peer_addr {
+            peer.ip = Some(addr.ip().to_string());
+        }
+        self.websocket_maybe_tls(stream, url, request, true, peer, &url.path)
+            .await
+    }
+
+    async fn websocket_tor(
+        &self,
+        url: &ParsedUrl,
+        request: &DataRequest,
+    ) -> Result<WebSocket, TransportError> {
+        #[cfg(feature = "tor")]
+        {
+            let host = url.host.as_deref().ok_or_else(|| {
+                TransportError::ConnectionFailed("Tor egress needs a host".into())
+            })?;
+            let port = port_for(url);
+            let stream = self.tor.connect(host, port).await?;
+            let peer = Peer {
+                remote_name: Some(host.to_string()),
+                ..Peer::absent()
+            };
+            self.websocket_maybe_tls(stream, url, request, true, peer, &url.path)
+                .await
+        }
+        #[cfg(not(feature = "tor"))]
+        {
+            let _ = (url, request);
+            Err(TransportError::ConnectionFailed("Tor is not loaded".into()))
+        }
+    }
+
+    async fn websocket_unix(
+        &self,
+        url: &ParsedUrl,
+        request: &DataRequest,
+    ) -> Result<WebSocket, TransportError> {
+        #[cfg(unix)]
+        {
+            let (socket, http_path) = self.resolve_unix(url)?;
+            let stream = tokio::net::UnixStream::connect(&socket)
+                .await
+                .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+            let peer = unix_peer(&stream, &socket);
+            self.websocket_maybe_tls(
+                stream,
+                url,
+                request,
+                url.host.is_some(),
+                peer,
+                &http_path,
+            )
+            .await
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (url, request);
+            Err(TransportError::ConnectionFailed(
+                "unix sockets are unavailable".into(),
+            ))
+        }
+    }
+
+    async fn websocket_pipe(
+        &self,
+        url: &ParsedUrl,
+        request: &DataRequest,
+    ) -> Result<WebSocket, TransportError> {
+        #[cfg(unix)]
+        {
+            let (endpoint, http_path, identity) = self.resolve_pipe(url)?;
+            let peer = pipe::peer_for_pipe(&identity);
+            if pipe::is_fifo(&endpoint) {
+                let stream = open_fifo_duplex(&endpoint).await?;
+                return self
+                    .websocket_maybe_tls(
+                        stream,
+                        url,
+                        request,
+                        url.host.is_some(),
+                        peer,
+                        &http_path,
+                    )
+                    .await;
+            }
+            let stream = tokio::net::UnixStream::connect(&endpoint)
+                .await
+                .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+            self.websocket_maybe_tls(
+                stream,
+                url,
+                request,
+                url.host.is_some(),
+                peer,
+                &http_path,
+            )
+            .await
+        }
+        #[cfg(windows)]
+        {
+            use tokio::net::windows::named_pipe::ClientOptions;
+            let name = pipe::pipe_name(url)?;
+            let endpoint = pipe::endpoint_path(&name);
+            let stream = ClientOptions::new()
+                .open(endpoint.as_os_str())
+                .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+            let http_path = pipe::http_path(url, &name);
+            self.websocket_maybe_tls(
+                stream,
+                url,
+                request,
+                url.host.is_some(),
+                pipe::peer_for_pipe(&name),
+                &http_path,
+            )
+            .await
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (url, request);
+            Err(TransportError::ConnectionFailed(
+                "named pipes are unavailable".into(),
+            ))
+        }
+    }
+
+    async fn websocket_maybe_tls<S>(
+        &self,
+        stream: S,
+        url: &ParsedUrl,
+        request: &DataRequest,
+        send_host: bool,
+        peer: Peer,
+        http_path: &str,
+    ) -> Result<WebSocket, TransportError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let host_header = host_header_for(url, send_host);
+        let handshake = websocket_handshake_url(url, http_path);
+        if needs_tls(url) {
+            let server_name = tls_server_name(url)?;
+            let session = tls_connect(stream, server_name, false).await?;
+            open_on_stream(
+                session.stream,
+                &handshake,
+                request,
+                host_header.as_deref(),
+                peer,
+            )
+            .await
+        } else {
+            open_on_stream(
+                stream,
+                &handshake,
+                request,
+                host_header.as_deref(),
+                peer,
+            )
+            .await
+        }
+    }
+
+    #[cfg(unix)]
+    fn resolve_unix(&self, url: &ParsedUrl) -> Result<(PathBuf, String), TransportError> {
+        if let Ok((socket, http_path)) = navigate_unix(&url.path) {
+            self.remember_local_endpoint(url, &socket);
+            return Ok((socket, http_path));
+        }
+        if let Some(socket) = self.recorded_local_endpoint(url, false) {
+            self.remember_local_endpoint(url, &socket);
+            return Ok((socket, http_path_for_local(url)));
+        }
+        navigate_unix(&url.path)
+    }
+
+    #[cfg(unix)]
+    fn resolve_pipe(
+        &self,
+        url: &ParsedUrl,
+    ) -> Result<(PathBuf, String, String), TransportError> {
+        if let Ok((endpoint, http_path)) = pipe::navigate_pipe_path(&url.path) {
+            self.remember_local_endpoint(url, &endpoint);
+            let identity = endpoint.to_string_lossy().into_owned();
+            return Ok((endpoint, http_path, identity));
+        }
+        if let Some(endpoint) = self.recorded_local_endpoint(url, true) {
+            self.remember_local_endpoint(url, &endpoint);
+            let identity = endpoint.to_string_lossy().into_owned();
+            return Ok((endpoint, http_path_for_local(url), identity));
+        }
+        pipe_target(url)
+    }
+
+    fn remember_local_endpoint(&self, url: &ParsedUrl, endpoint: &Path) {
+        let Some(host) = url.host.as_deref() else {
+            return;
+        };
+        let host = host.to_ascii_lowercase();
+        let port = port_for(url);
+        self.local_endpoints
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert((host.clone(), port), endpoint.to_path_buf());
+        self.host_endpoints
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(host, (port, endpoint.to_path_buf()));
+    }
+
+    fn recorded_local_endpoint(&self, url: &ParsedUrl, allow_fifo: bool) -> Option<PathBuf> {
+        let host = url.host.as_deref()?.to_ascii_lowercase();
+        let port = port_for(url);
+        if let Some(path) = self
+            .local_endpoints
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&(host.clone(), port))
+            .cloned()
+        {
+            if local_endpoint_present(&path, allow_fifo) {
+                return Some(path);
+            }
+        }
+        let (recorded_port, recorded) = self
+            .host_endpoints
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&host)
+            .cloned()?;
+        if recorded_port == port && local_endpoint_present(&recorded, allow_fifo) {
+            return Some(recorded);
+        }
+        let base = local_endpoint_base(&recorded);
+        let sibling = PathBuf::from(format!("{}.{}", base.display(), port));
+        if local_endpoint_present(&sibling, allow_fifo) {
+            return Some(sibling);
+        }
+        None
     }
 }
 
@@ -745,12 +1063,156 @@ fn finish(url: &ParsedUrl, response: HttpResponse, peer: Peer) -> DataResponse {
 }
 
 fn port_for(url: &ParsedUrl) -> u16 {
-    url.port
-        .unwrap_or(if url.scheme == "https" || url.scheme == "wss" {
-            443
-        } else {
-            80
-        })
+    url.port.unwrap_or(if needs_tls(url) { 443 } else { 80 })
+}
+
+fn needs_tls(url: &ParsedUrl) -> bool {
+    url.scheme == "https" || url.scheme == "wss"
+}
+
+fn tls_server_name(url: &ParsedUrl) -> Result<&str, TransportError> {
+    url.host.as_deref().ok_or_else(|| {
+        TransportError::ConnectionFailed("TLS needs a host name on the URL".into())
+    })
+}
+
+fn http_path_for_local(url: &ParsedUrl) -> String {
+    if url.path.is_empty() {
+        "/".into()
+    } else {
+        url.path.clone()
+    }
+}
+
+fn websocket_handshake_url(url: &ParsedUrl, http_path: &str) -> String {
+    let scheme = if needs_tls(url) { "wss" } else { "ws" };
+    let host = url.host.as_deref().unwrap_or("localhost");
+    let mut out = format!("{scheme}://{host}");
+    if let Some(port) = url.port {
+        out.push_str(&format!(":{port}"));
+    }
+    let path = if http_path.is_empty() { "/" } else { http_path };
+    if path.starts_with('/') {
+        out.push_str(path);
+    } else {
+        out.push('/');
+        out.push_str(path);
+    }
+    if let Some(query) = &url.query {
+        out.push('?');
+        out.push_str(query);
+    }
+    out
+}
+
+fn local_endpoint_base(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some((base, suffix)) = text.rsplit_once('.') {
+        if !base.is_empty() && suffix.chars().all(|ch| ch.is_ascii_digit()) {
+            return PathBuf::from(base);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn local_endpoint_present(path: &Path, allow_fifo: bool) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        std::fs::metadata(path)
+            .map(|metadata| {
+                let file_type = metadata.file_type();
+                file_type.is_socket() || (allow_fifo && file_type.is_fifo())
+            })
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, allow_fifo);
+        false
+    }
+}
+
+fn host_header_for(url: &ParsedUrl, send_host: bool) -> Option<String> {
+    if !send_host {
+        return None;
+    }
+    url.host.as_deref().map(|host| match url.port {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    })
+}
+
+/// Two FIFO descriptors. A single read-write open would read this process's own bytes.
+#[cfg(unix)]
+struct FifoDuplex {
+    reader: tokio::fs::File,
+    writer: tokio::fs::File,
+}
+
+#[cfg(unix)]
+impl AsyncRead for FifoDuplex {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.reader).poll_read(cx, buf)
+    }
+}
+
+#[cfg(unix)]
+impl AsyncWrite for FifoDuplex {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.writer).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.writer).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.writer).poll_shutdown(cx)
+    }
+}
+
+#[cfg(unix)]
+fn fifo_back_path(endpoint: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.back", endpoint.display()))
+}
+
+#[cfg(unix)]
+async fn open_fifo_duplex(endpoint: &Path) -> Result<FifoDuplex, TransportError> {
+    let endpoint = endpoint.to_path_buf();
+    let (reader, writer) = tokio::task::spawn_blocking(move || {
+        // One FIFO is one direction. The client writes `endpoint` and reads `endpoint.back`.
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&endpoint)
+            .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+        let back = fifo_back_path(&endpoint);
+        let reader = std::fs::OpenOptions::new()
+            .read(true)
+            .open(&back)
+            .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+        Ok::<_, TransportError>((reader, writer))
+    })
+    .await
+    .map_err(|error| TransportError::ConnectionFailed(error.to_string()))??;
+    Ok(FifoDuplex {
+        reader: tokio::fs::File::from_std(reader),
+        writer: tokio::fs::File::from_std(writer),
+    })
 }
 
 fn path_and_query(path: &str, query: Option<&str>) -> String {
@@ -857,30 +1319,6 @@ fn navigate_unix(path: &str) -> Result<(PathBuf, String), TransportError> {
     Err(TransportError::ConnectionFailed(
         "unix egress found no socket on the path".into(),
     ))
-}
-
-async fn tls_connect<S>(
-    stream: S,
-    server_name: &str,
-) -> Result<tokio_rustls::client::TlsStream<S>, TransportError>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
-    let config = rustls::ClientConfig::builder_with_provider(provider.into())
-        .with_safe_default_protocol_versions()
-        .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-    let name = rustls_pki_types::ServerName::try_from(server_name.to_string())
-        .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
-    connector
-        .connect(name, stream)
-        .await
-        .map_err(|error| TransportError::ConnectionFailed(error.to_string()))
 }
 
 #[cfg(test)]
@@ -1240,18 +1678,106 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn websocket_fails_closed() {
-        let network = RiggingNetwork::new(Policy::compass());
-        let error = network
+    async fn websocket_opens_on_the_tcp_stream() {
+        use tokio::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            use futures::StreamExt;
+            if let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) = ws.next().await {
+                use futures::SinkExt;
+                ws.send(tokio_tungstenite::tungstenite::Message::Text(text))
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let mut policy = Policy::compass();
+        policy.tcp = true;
+        policy.tor = false;
+        let network = RiggingNetwork::new(policy);
+        let url = format!("ws://127.0.0.1:{port}/echo");
+        let socket = network
+            .open_websocket(request_for(&url, "GET", vec![], vec![]))
+            .await
+            .unwrap();
+        socket
+            .send(crate::WebSocketMessage::Text("ping".into()))
+            .await
+            .unwrap();
+        let reply = socket.recv().await.unwrap();
+        assert_eq!(
+            reply,
+            Some(crate::WebSocketMessage::Text("ping".into()))
+        );
+        server.await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn websocket_reuses_the_unix_socket_from_the_page() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let path = std::env::temp_dir().join("rigging-unix-ws.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut page, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 1024];
+            let _ = page.read(&mut buf).await.unwrap();
+            let body = b"<html>unix</html>";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            page.write_all(response.as_bytes()).await.unwrap();
+            page.write_all(body).await.unwrap();
+            drop(page);
+
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            use futures::StreamExt;
+            if let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) = ws.next().await {
+                use futures::SinkExt;
+                ws.send(tokio_tungstenite::tungstenite::Message::Text(text))
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let mut policy = Policy::compass();
+        policy.tcp = false;
+        policy.tor = false;
+        policy.unix = true;
+        let network = RiggingNetwork::new(policy);
+        let page = format!(
+            "http::unix//web-platform.test:8000{}/index.html",
+            path.display()
+        );
+        let response = network
+            .fetch(request_for(&page, "GET", vec![], vec![]))
+            .await
+            .unwrap();
+        assert_eq!(response.body, b"<html>unix</html>");
+
+        let socket = network
             .open_websocket(request_for(
-                "wss://example.com/socket",
+                "ws://web-platform.test:8000/echo",
                 "GET",
                 vec![],
                 vec![],
             ))
             .await
-            .unwrap_err();
-        assert!(error.to_string().contains("WebSocket"));
+            .unwrap();
+        socket
+            .send(crate::WebSocketMessage::Text("ping".into()))
+            .await
+            .unwrap();
+        let reply = socket.recv().await.unwrap();
+        assert_eq!(reply, Some(crate::WebSocketMessage::Text("ping".into())));
+        server.await.unwrap();
+        let _ = std::fs::remove_file(&path);
     }
 
     #[cfg(unix)]
@@ -1534,5 +2060,326 @@ mod tests {
             .resolve_link("https://example.com/", "/")
             .unwrap_err();
         assert!(error.to_string().contains("tor is not loaded"), "{error}");
+    }
+
+    static TLS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn install_test_crypto() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    }
+
+    fn localhost_tls_config(alpn_h2: bool) -> std::sync::Arc<rustls::ServerConfig> {
+        install_test_crypto();
+        let cert = include_bytes!("../tests/certs/cert.pem");
+        let key = include_bytes!("../tests/certs/key.pem");
+        let certs = rustls_pemfile::certs(&mut &cert[..])
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let key = rustls_pemfile::private_key(&mut &key[..])
+            .unwrap()
+            .unwrap();
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let mut config = rustls::ServerConfig::builder_with_provider(provider.into())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap();
+        if alpn_h2 {
+            config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        } else {
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        }
+        std::sync::Arc::new(config)
+    }
+
+    fn tcp_policy() -> Policy {
+        let mut policy = Policy::compass();
+        policy.tcp = true;
+        policy.tor = false;
+        policy
+    }
+
+    #[tokio::test]
+    async fn https_without_runner_flags_rejects_the_test_certificate() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let _guard = TLS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        install_test_crypto();
+        crate::tls::set_tls_trust(crate::tls::TlsTrust::default());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let acceptor = tokio_rustls::TlsAcceptor::from(localhost_tls_config(false));
+        tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                if let Ok(mut tls) = acceptor.accept(stream).await {
+                    let mut buf = [0u8; 1024];
+                    let _ = tls.read(&mut buf).await;
+                    let body = b"ok";
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = tls.write_all(response.as_bytes()).await;
+                    let _ = tls.write_all(body).await;
+                }
+            }
+        });
+
+        let network = RiggingNetwork::new(tcp_policy());
+        let url = format!("https://127.0.0.1:{port}/");
+        let error = network
+            .fetch(request_for(&url, "GET", vec![], vec![]))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().to_ascii_lowercase().contains("cert")
+                || error.to_string().contains("ssl")
+                || error.to_string().contains("UnknownIssuer"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn https_trusts_the_runner_certificate_path() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let _guard = TLS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        install_test_crypto();
+        let ca = std::env::temp_dir().join("rigging-wpt-ca.pem");
+        std::fs::write(&ca, include_bytes!("../tests/certs/ca.pem")).unwrap();
+        crate::tls::set_tls_trust(crate::tls::TlsTrust {
+            ignore_certificate_errors: false,
+            certificate_path: Some(ca),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let acceptor = tokio_rustls::TlsAcceptor::from(localhost_tls_config(false));
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut tls = acceptor.accept(stream).await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = tls.read(&mut buf).await;
+            let body = b"<html>https</html>";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            tls.write_all(response.as_bytes()).await.unwrap();
+            tls.write_all(body).await.unwrap();
+        });
+
+        let network = RiggingNetwork::new(tcp_policy());
+        let url = format!("https://127.0.0.1:{port}/");
+        let response = network
+            .fetch(request_for(&url, "GET", vec![], vec![]))
+            .await
+            .unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"<html>https</html>");
+        crate::tls::set_tls_trust(crate::tls::TlsTrust::default());
+    }
+
+    #[tokio::test]
+    async fn https_ignore_certificate_errors_accepts_the_test_certificate() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let _guard = TLS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        install_test_crypto();
+        crate::tls::set_tls_trust(crate::tls::TlsTrust {
+            ignore_certificate_errors: true,
+            certificate_path: None,
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let acceptor = tokio_rustls::TlsAcceptor::from(localhost_tls_config(false));
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut tls = acceptor.accept(stream).await.expect("server tls");
+            let mut buf = [0u8; 1024];
+            let _ = tls.read(&mut buf).await;
+            let body = b"ignored";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            tls.write_all(response.as_bytes()).await.unwrap();
+            tls.write_all(body).await.unwrap();
+        });
+
+        let network = RiggingNetwork::new(tcp_policy());
+        let url = format!("https://127.0.0.1:{port}/");
+        let response = network
+            .fetch(request_for(&url, "GET", vec![], vec![]))
+            .await
+            .unwrap();
+        assert_eq!(response.body, b"ignored");
+        crate::tls::set_tls_trust(crate::tls::TlsTrust::default());
+    }
+
+    #[tokio::test]
+    async fn http2_is_used_when_the_server_offers_it() {
+        use http_body_util::Full;
+        use hyper::body::Bytes;
+        use hyper::service::service_fn;
+        use hyper_util::rt::{TokioExecutor, TokioIo};
+
+        let _guard = TLS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        install_test_crypto();
+        crate::tls::set_tls_trust(crate::tls::TlsTrust {
+            ignore_certificate_errors: true,
+            certificate_path: None,
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let acceptor = tokio_rustls::TlsAcceptor::from(localhost_tls_config(true));
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let tls = acceptor.accept(stream).await.unwrap();
+            let io = TokioIo::new(tls);
+            let service = service_fn(|_req: http::Request<hyper::body::Incoming>| async move {
+                Ok::<_, std::convert::Infallible>(http::Response::new(Full::new(Bytes::from(
+                    "h2-ok",
+                ))))
+            });
+            hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                .serve_connection(io, service)
+                .await
+                .unwrap();
+        });
+
+        let network = RiggingNetwork::new(tcp_policy());
+        let url = format!("https://127.0.0.1:{port}/h2");
+        let response = network
+            .fetch(request_for(&url, "GET", vec![], vec![]))
+            .await
+            .unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"h2-ok");
+        crate::tls::set_tls_trust(crate::tls::TlsTrust::default());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn https_unix_terminates_tls_on_the_unix_stream() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let _guard = TLS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        install_test_crypto();
+        crate::tls::set_tls_trust(crate::tls::TlsTrust {
+            ignore_certificate_errors: true,
+            certificate_path: None,
+        });
+        let path = std::env::temp_dir().join("rigging-unix-https.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(localhost_tls_config(false));
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut tls = acceptor.accept(stream).await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = tls.read(&mut buf).await;
+            let body = b"unix-https";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            tls.write_all(response.as_bytes()).await.unwrap();
+            tls.write_all(body).await.unwrap();
+        });
+
+        let mut policy = Policy::compass();
+        policy.tcp = false;
+        policy.tor = false;
+        policy.unix = true;
+        let network = RiggingNetwork::new(policy);
+        let url = format!("https::unix//localhost{}", path.display());
+        let response = network
+            .fetch(request_for(&url, "GET", vec![], vec![]))
+            .await
+            .unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"unix-https");
+        crate::tls::set_tls_trust(crate::tls::TlsTrust::default());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn https_pipe_fifo_terminates_tls_on_the_fifo() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let _guard = TLS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        install_test_crypto();
+        crate::tls::set_tls_trust(crate::tls::TlsTrust {
+            ignore_certificate_errors: true,
+            certificate_path: None,
+        });
+        let path = std::env::temp_dir().join("rigging-pipe-https.fifo");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(std::env::temp_dir().join("rigging-pipe-https.fifo.back"));
+        let status = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let server_path = path.clone();
+        let acceptor = tokio_rustls::TlsAcceptor::from(localhost_tls_config(false));
+        tokio::spawn(async move {
+            let back = std::path::PathBuf::from(format!("{}.back", server_path.display()));
+            let _ = std::process::Command::new("mkfifo").arg(&back).status();
+            let (reader, writer) = tokio::task::spawn_blocking(move || {
+                let reader = std::fs::OpenOptions::new()
+                    .read(true)
+                    .open(&server_path)
+                    .unwrap();
+                let writer = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&back)
+                    .unwrap();
+                (reader, writer)
+            })
+            .await
+            .unwrap();
+            let stream = super::FifoDuplex {
+                reader: tokio::fs::File::from_std(reader),
+                writer: tokio::fs::File::from_std(writer),
+            };
+            let mut tls = acceptor.accept(stream).await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = tls.read(&mut buf).await;
+            let body = b"pipe-https";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            tls.write_all(response.as_bytes()).await.unwrap();
+            tls.write_all(body).await.unwrap();
+            tls.flush().await.unwrap();
+            tls.shutdown().await.unwrap();
+        });
+
+        let mut policy = Policy::compass();
+        policy.tcp = false;
+        policy.tor = false;
+        policy.pipe = true;
+        let network = RiggingNetwork::new(policy);
+        let url = format!("https::pipe//localhost{}", path.display());
+        let response = network
+            .fetch(request_for(&url, "GET", vec![], vec![]))
+            .await
+            .unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"pipe-https");
+        crate::tls::set_tls_trust(crate::tls::TlsTrust::default());
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(std::env::temp_dir().join("rigging-pipe-https.fifo.back"));
     }
 }

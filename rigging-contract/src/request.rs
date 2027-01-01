@@ -66,10 +66,6 @@ pub struct DirectoryListing {
     pub entries: Vec<DirectoryEntry>,
 }
 
-/// Placeholder until Rigging carries a live WebSocket.
-#[derive(Debug)]
-pub struct WebSocket;
-
 /// UDP datagram endpoint request. The embedder opens the socket.
 #[derive(Debug, Clone)]
 pub struct UdpBindRequest {

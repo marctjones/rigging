@@ -80,6 +80,14 @@ pub struct BrowserConfig {
     /// Unix socket path where Rigging serves WebDriver HTTP.
     #[cfg(feature = "servo")]
     pub webdriver_socket: Option<PathBuf>,
+
+    /// Extra PEM roots for TLS. Ordinary browsing leaves this unset.
+    #[cfg(feature = "servo")]
+    pub certificate_path: Option<PathBuf>,
+
+    /// Accept the presented TLS certificate. Ordinary browsing leaves this off.
+    #[cfg(feature = "servo")]
+    pub ignore_certificate_errors: bool,
 }
 
 impl Default for BrowserConfig {
@@ -108,6 +116,10 @@ impl Default for BrowserConfig {
             connector_config: None,
             #[cfg(feature = "servo")]
             webdriver_socket: None,
+            #[cfg(feature = "servo")]
+            certificate_path: None,
+            #[cfg(feature = "servo")]
+            ignore_certificate_errors: false,
         }
     }
 }
@@ -234,6 +246,20 @@ impl BrowserConfig {
     #[cfg(feature = "servo")]
     pub fn with_webdriver_socket(mut self, path: impl Into<PathBuf>) -> Self {
         self.webdriver_socket = Some(path.into());
+        self
+    }
+
+    /// Trust extra PEM roots, such as the Web Platform Tests CA.
+    #[cfg(feature = "servo")]
+    pub fn with_certificate_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.certificate_path = Some(path.into());
+        self
+    }
+
+    /// Accept the presented TLS certificate. Test runners use this.
+    #[cfg(feature = "servo")]
+    pub fn with_ignore_certificate_errors(mut self, ignore: bool) -> Self {
+        self.ignore_certificate_errors = ignore;
         self
     }
 }

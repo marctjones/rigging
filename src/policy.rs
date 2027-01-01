@@ -175,7 +175,10 @@ pub fn select_egress_with_sticky(
 
     let mut candidate = match &url.egress {
         Some(pinned) => pinned.clone(),
-        None => default_map(policy)?,
+        None => match default_map(policy) {
+            Ok(mapped) => mapped,
+            Err(error) => sticky_candidate(url, policy, sticky).ok_or(error)?,
+        },
     };
 
     if policy.sticky_host {
@@ -214,6 +217,18 @@ pub fn select_egress_with_sticky(
     }
 
     Ok(candidate)
+}
+
+fn sticky_candidate(
+    url: &ParsedUrl,
+    policy: &Policy,
+    sticky: Option<&StickyHosts>,
+) -> Option<String> {
+    if !policy.sticky_host {
+        return None;
+    }
+    let host = url.host.as_deref()?;
+    sticky?.get(host).map(str::to_string)
 }
 
 fn default_map(policy: &Policy) -> Result<String, TransportError> {

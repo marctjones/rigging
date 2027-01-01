@@ -62,6 +62,10 @@ pub fn run_browser(
     crate::install_servo_network(policy).map_err(|error| {
         EmbedError::InitFailed(format!("Could not install Rigging network: {error}"))
     })?;
+    crate::set_tls_trust(crate::TlsTrust {
+        ignore_certificate_errors: config.ignore_certificate_errors,
+        certificate_path: config.certificate_path.clone(),
+    });
 
     // Create Servo opts
     let opts = Opts::default();

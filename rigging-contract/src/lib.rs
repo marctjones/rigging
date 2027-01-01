@@ -12,6 +12,7 @@ mod network;
 mod parsed_url;
 mod peer;
 mod request;
+mod websocket;
 
 pub use error::NetError;
 pub use network::{Network, NetworkFuture};
@@ -19,5 +20,5 @@ pub use parsed_url::ParsedUrl;
 pub use peer::Peer;
 pub use request::{
     DataRequest, DataResponse, DirectoryEntry, DirectoryListing, FileBody, UdpBind, UdpBindRequest,
-    WebSocket,
 };
+pub use websocket::{WebSocket, WebSocketMessage};

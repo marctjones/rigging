@@ -201,7 +201,7 @@ where
     })
 }
 
-fn decode_body(
+pub(crate) fn decode_body(
     headers: &mut Vec<(String, Vec<u8>)>,
     body: Vec<u8>,
 ) -> Result<Vec<u8>, TransportError> {

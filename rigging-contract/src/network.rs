@@ -8,8 +8,9 @@ use std::pin::Pin;
 use crate::error::NetError;
 use crate::parsed_url::ParsedUrl;
 use crate::request::{
-    DataRequest, DataResponse, DirectoryListing, FileBody, UdpBind, UdpBindRequest, WebSocket,
+    DataRequest, DataResponse, DirectoryListing, FileBody, UdpBind, UdpBindRequest,
 };
+use crate::websocket::WebSocket;
 
 /// Future returned by the process network.
 pub type NetworkFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, NetError>> + Send + 'a>>;
