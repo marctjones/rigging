@@ -230,13 +230,17 @@ impl Window {
             .as_ref()
             .map(|webview| webview.can_go_forward())
             .unwrap_or(false);
-        let loading = webview.as_ref().is_some_and(|webview| {
+        if crate::last_load_failure().is_some() {
+            chrome::set_current_loading(false);
+        } else if webview.as_ref().is_some_and(|webview| {
             matches!(
                 webview.load_status(),
                 servo::LoadStatus::Started | servo::LoadStatus::HeadParsed
             )
-        });
-        chrome::set_current_loading(loading);
+        }) {
+            chrome::set_current_loading(true);
+        }
+        let loading = chrome::current_loading();
         chrome::set_current_history(can_go_back, can_go_forward);
         ChromeView {
             url: chrome::chrome_url_for_view(&stored),
@@ -270,6 +274,7 @@ impl Window {
             match command {
                 ChromeCommand::Navigate(url) => {
                     if let Some(servo_url) = chrome::servo_url_for_navigation(&url) {
+                        chrome::mark_load_started();
                         webview.load(servo_url);
                     }
                 }
@@ -279,9 +284,13 @@ impl Window {
                 ChromeCommand::Forward => {
                     webview.go_forward(1);
                 }
-                ChromeCommand::Reload => webview.reload(),
+                ChromeCommand::Reload => {
+                    chrome::mark_load_started();
+                    webview.reload();
+                }
                 ChromeCommand::Stop => {
                     crate::stop_active_loads();
+                    chrome::set_current_loading(false);
                     webview.evaluate_javascript("window.stop()", |_| {});
                 }
                 ChromeCommand::SetTcp(_)

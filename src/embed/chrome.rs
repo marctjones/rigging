@@ -287,6 +287,12 @@ pub(crate) fn set_current_loading(loading: bool) {
     CURRENT_LOADING.store(loading, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Mark that a navigation or reload has started, before Servo reports load status.
+#[cfg(feature = "servo")]
+pub(crate) fn mark_load_started() {
+    set_current_loading(true);
+}
+
 /// True while the active document is still loading.
 #[cfg(feature = "servo")]
 pub fn current_loading() -> bool {

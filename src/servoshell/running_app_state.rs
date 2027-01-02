@@ -709,6 +709,11 @@ impl WebViewDelegate for RunningAppState {
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
+        if matches!(status, LoadStatus::Started | LoadStatus::HeadParsed) {
+            crate::embed::chrome::set_current_loading(true);
+        } else if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
+            crate::embed::chrome::set_current_loading(false);
+        }
         self.window_for_webview_id(webview.id()).set_needs_update();
         if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
             if let Some(url) = webview.url() {

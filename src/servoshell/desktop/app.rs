@@ -177,6 +177,7 @@ impl App {
             match command {
                 crate::embed::chrome::ChromeCommand::Navigate(url) => {
                     if let Some(servo_url) = crate::embed::chrome::servo_url_for_navigation(&url) {
+                        crate::embed::chrome::mark_load_started();
                         webview.load(servo_url);
                     }
                 },
@@ -186,9 +187,13 @@ impl App {
                 crate::embed::chrome::ChromeCommand::Forward => {
                     webview.go_forward(1);
                 },
-                crate::embed::chrome::ChromeCommand::Reload => webview.reload(),
+                crate::embed::chrome::ChromeCommand::Reload => {
+                    crate::embed::chrome::mark_load_started();
+                    webview.reload();
+                }
                 crate::embed::chrome::ChromeCommand::Stop => {
                     crate::stop_active_loads();
+                    crate::embed::chrome::set_current_loading(false);
                     webview.evaluate_javascript("window.stop()", |_| {});
                 },
                 crate::embed::chrome::ChromeCommand::SetTcp(_)
