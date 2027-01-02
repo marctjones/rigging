@@ -77,8 +77,13 @@ impl Network for ServoNetwork {
     fn list_directory(
         &self,
         url: String,
-    ) -> Pin<Box<dyn Future<Output = Result<servo::net::network_hook::DirectoryListing, String>> + Send + '_>>
-    {
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<servo::net::network_hook::DirectoryListing, String>>
+                + Send
+                + '_,
+        >,
+    > {
         Box::pin(async move {
             let listing = self
                 .inner
@@ -126,7 +131,8 @@ impl Network for ServoNetwork {
 /// Trust the parsed URL Servo stored, including a pin, userinfo, and an absent host.
 fn request_from_servo(request: DataRequest) -> crate::DataRequest {
     let parsed_url = if request.parsed_url.scheme.is_empty() {
-        crate::ParsedUrl::parse(&request.url).unwrap_or_else(|_| parsed_from_servo(&request.parsed_url))
+        crate::ParsedUrl::parse(&request.url)
+            .unwrap_or_else(|_| parsed_from_servo(&request.parsed_url))
     } else {
         parsed_from_servo(&request.parsed_url)
     };
@@ -265,6 +271,13 @@ pub fn committed_load() -> Option<crate::CommittedLoad> {
     INSTALLED_NETWORK
         .get()
         .and_then(|network| network.committed_load())
+}
+
+/// Last document load that failed, if the process network is installed.
+pub fn last_load_failure() -> Option<crate::LoadFailure> {
+    INSTALLED_NETWORK
+        .get()
+        .and_then(|network| network.last_load_failure())
 }
 
 /// Resolve a hovered or typed href with the same path a click would use.

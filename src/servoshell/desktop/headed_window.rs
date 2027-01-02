@@ -15,11 +15,11 @@ use euclid::{Point2D, Rect, Scale, Size2D};
 use log::{info, trace};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use servo::{
-    Cursor, DeviceIndependentIntRect, DeviceIndependentPixel, DeviceIntPoint, DeviceIntRect,
-    DeviceIntSize, DevicePixel, EmbedderControl, EmbedderControlId, InputEvent,
-    MouseButton as ServoMouseButton, MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent,
-    MouseMoveEvent, OffscreenRenderingContext, RenderingContext, ScreenGeometry, WebView, WebViewId,
-    WheelDelta, WheelEvent, WheelMode, WindowRenderingContext, convert_rect_to_css_pixel,
+    convert_rect_to_css_pixel, Cursor, DeviceIndependentIntRect, DeviceIndependentPixel,
+    DeviceIntPoint, DeviceIntRect, DeviceIntSize, DevicePixel, EmbedderControl, EmbedderControlId,
+    InputEvent, MouseButton as ServoMouseButton, MouseButtonAction, MouseButtonEvent,
+    MouseLeftViewportEvent, MouseMoveEvent, OffscreenRenderingContext, RenderingContext,
+    ScreenGeometry, WebView, WebViewId, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -32,17 +32,15 @@ use super::dialog::Dialog;
 use super::host_gui::HostGui;
 use super::keyutils::{keyboard_event_from_winit, keyboard_modifiers_from_winit_modifiers};
 use crate::embed::chrome::{self, ChromeCommand, ChromeView};
-use crate::servoshell::stubs::ServoShellPreferences;
 use crate::servoshell::running_app_state::RunningAppState;
+use crate::servoshell::stubs::ServoShellPreferences;
 use crate::servoshell::window::{
-    LINE_HEIGHT, LINE_WIDTH, MIN_WINDOW_INNER_SIZE, PlatformWindow, ServoShellWindow,
-    ServoShellWindowId,
+    PlatformWindow, ServoShellWindow, ServoShellWindowId, LINE_HEIGHT, LINE_WIDTH,
+    MIN_WINDOW_INNER_SIZE,
 };
 
 // Helper functions for coordinate conversion (from servoshell's geometry module)
-fn winit_position_to_euclid_point(
-    position: PhysicalPosition<i32>,
-) -> Point2D<i32, DevicePixel> {
+fn winit_position_to_euclid_point(position: PhysicalPosition<i32>) -> Point2D<i32, DevicePixel> {
     Point2D::new(position.x, position.y)
 }
 
@@ -121,18 +119,20 @@ impl Window {
 
         trace!("Monitor: {:?}, size: {:?}", monitor.name(), monitor.size());
 
-        let (screen_size, screen_scale) = servoshell_preferences
-            .screen_size_override
-            .map_or_else(
-                || (monitor.size(), winit_window.scale_factor()),
-                |size| (PhysicalSize::new(size.width, size.height), 1.0),
-            );
+        let (screen_size, screen_scale) = servoshell_preferences.screen_size_override.map_or_else(
+            || (monitor.size(), winit_window.scale_factor()),
+            |size| (PhysicalSize::new(size.width, size.height), 1.0),
+        );
 
-        let screen_scale: Scale<f64, DeviceIndependentPixel, DevicePixel> = Scale::new(screen_scale);
+        let screen_scale: Scale<f64, DeviceIndependentPixel, DevicePixel> =
+            Scale::new(screen_scale);
         let screen_size = (winit_size_to_euclid_size(screen_size).to_f64() / screen_scale).to_u32();
         let inner_size = winit_window.inner_size();
 
-        eprintln!("[WINDOW_INIT] Window inner size: {}x{}", inner_size.width, inner_size.height);
+        eprintln!(
+            "[WINDOW_INIT] Window inner size: {}x{}",
+            inner_size.width, inner_size.height
+        );
 
         // Create rendering contexts
         let display_handle = event_loop
@@ -239,6 +239,9 @@ impl Window {
                 .as_ref()
                 .map(|webview| webview.can_go_forward())
                 .unwrap_or(false),
+            load_error: crate::last_load_failure()
+                .map(|failure| failure.chrome_line())
+                .unwrap_or_default(),
         }
     }
 
@@ -258,13 +261,13 @@ impl Window {
                     if let Some(servo_url) = chrome::servo_url_for_navigation(&url) {
                         webview.load(servo_url);
                     }
-                },
+                }
                 ChromeCommand::Back => {
                     webview.go_back(1);
-                },
+                }
                 ChromeCommand::Forward => {
                     webview.go_forward(1);
-                },
+                }
                 ChromeCommand::Reload => webview.reload(),
                 ChromeCommand::SetTcp(on) => {
                     let mut policy = crate::current_policy().unwrap_or_else(crate::Policy::compass);
@@ -272,12 +275,12 @@ impl Window {
                     let _ = crate::set_policy(policy);
                     crate::reset_egress_counts();
                     webview.reload();
-                },
+                }
                 ChromeCommand::SetStickyHost(on) => {
                     let mut policy = crate::current_policy().unwrap_or_else(crate::Policy::compass);
                     policy.sticky_host = on;
                     let _ = crate::set_policy(policy);
-                },
+                }
                 ChromeCommand::Quit => window.schedule_close(),
             }
         }
@@ -530,7 +533,7 @@ impl PlatformWindow for Window {
             Cursor::None => {
                 self.winit_window.set_cursor_visible(false);
                 return;
-            },
+            }
         };
         self.winit_window.set_cursor(winit_cursor);
         self.winit_window.set_cursor_visible(true);
@@ -561,9 +564,7 @@ impl PlatformWindow for Window {
         event: WindowEvent,
     ) {
         if let Some(gui) = &self.host_gui {
-            let response = gui
-                .borrow_mut()
-                .on_window_event(&self.winit_window, &event);
+            let response = gui.borrow_mut().on_window_event(&self.winit_window, &event);
             if response.repaint && event != WindowEvent::RedrawRequested {
                 self.winit_window.request_redraw();
             }
@@ -580,16 +581,16 @@ impl PlatformWindow for Window {
                     new_size.width.max(1),
                     new_size.height.saturating_sub(toolbar_px).max(1),
                 ));
-            },
+            }
             WindowEvent::CloseRequested => {
                 eprintln!("[CLOSE_REQUESTED] ========== User clicked close button ==========");
                 info!("Window close requested - scheduling window close");
                 window.schedule_close();
-            },
+            }
             WindowEvent::ModifiersChanged(new_modifiers) => {
                 trace!("Modifiers changed: {:?}", new_modifiers.state());
                 self.modifiers_state.set(new_modifiers.state());
-            },
+            }
             WindowEvent::RedrawRequested => {
                 use std::sync::atomic::{AtomicU64, Ordering};
                 static REDRAW_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -618,16 +619,16 @@ impl PlatformWindow for Window {
                     window.repaint_webviews();
                     self.blit_webview_to_window();
                 }
-            },
+            }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 info!("Scale factor changed to {}", scale_factor);
-            },
+            }
             WindowEvent::Focused(focused) => {
                 info!("Window focus changed: {}", focused);
-            },
+            }
             WindowEvent::Occluded(occluded) => {
                 trace!("Window occluded: {}", occluded);
-            },
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.last_mouse_position.set(Some(position));
                 if self.pointer_over_toolbar(position) || self.dialog_captures_input(window) {
@@ -645,7 +646,7 @@ impl PlatformWindow for Window {
                         point.into(),
                     )));
                 }
-            },
+            }
             WindowEvent::CursorLeft { .. } => {
                 if self.dialog_captures_input(window) {
                     return;
@@ -655,7 +656,7 @@ impl PlatformWindow for Window {
                         MouseLeftViewportEvent::default(),
                     ));
                 }
-            },
+            }
             WindowEvent::MouseInput { state, button, .. } => {
                 let over_toolbar = self
                     .last_mouse_position
@@ -683,7 +684,7 @@ impl PlatformWindow for Window {
                         self.webview_relative_mouse_point.get().into(),
                     )));
                 }
-            },
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 let over_toolbar = self
                     .last_mouse_position
@@ -701,7 +702,7 @@ impl PlatformWindow for Window {
                         ),
                         MouseScrollDelta::PixelDelta(delta) => {
                             (delta.x, delta.y, WheelMode::DeltaPixel)
-                        },
+                        }
                     };
                     let delta = WheelDelta {
                         x: delta_x,
@@ -716,7 +717,7 @@ impl PlatformWindow for Window {
                         keyboard_modifiers_from_winit_modifiers(self.modifiers_state.get()),
                     )));
                 }
-            },
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if self.dialog_captures_input(window)
                     || self
@@ -727,14 +728,13 @@ impl PlatformWindow for Window {
                     return;
                 }
                 if let Some(webview) = window.active_webview() {
-                    let keyboard =
-                        keyboard_event_from_winit(&event, self.modifiers_state.get());
+                    let keyboard = keyboard_event_from_winit(&event, self.modifiers_state.get());
                     webview.notify_input_event(InputEvent::Keyboard(keyboard));
                 }
-            },
+            }
             other => {
                 trace!("Window event: {:?}", other);
-            },
+            }
         }
     }
 
@@ -751,11 +751,14 @@ impl PlatformWindow for Window {
         match embedder_control {
             EmbedderControl::SelectElement(prompt) => {
                 self.add_dialog(webview_id, Dialog::new_select_element_dialog(prompt));
-            },
+            }
             EmbedderControl::SimpleDialog(simple_dialog) => {
                 self.add_dialog(webview_id, Dialog::new_simple_dialog(simple_dialog));
-            },
-            _ => {},
+            }
+            EmbedderControl::FilePicker(file_picker) => {
+                self.add_dialog(webview_id, Dialog::new_file_dialog(file_picker));
+            }
+            _ => {}
         }
     }
 

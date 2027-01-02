@@ -24,6 +24,8 @@ pub struct ChromeView {
     pub tor: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    /// Named failure of the last document load. Empty when the last document loaded.
+    pub load_error: String,
 }
 
 /// Commands the host toolbar can issue. The next fetch uses the new policy.
@@ -170,11 +172,11 @@ pub(crate) fn chrome_hover_for_view(stored: &str) -> String {
         Ok(link) => {
             set_current_hover(link.chrome_url.clone(), link.egress);
             link.chrome_url
-        },
+        }
         Err(_) => {
             set_current_hover(String::new(), String::new());
             String::new()
-        },
+        }
     }
 }
 
@@ -256,5 +258,20 @@ mod tests {
         assert_eq!(chrome_hover_for_view("https://example.com/"), "");
         assert_eq!(current_hover_chrome(), "");
         assert_eq!(current_hover_egress(), "");
+    }
+
+    #[test]
+    fn chrome_view_starts_with_no_load_error() {
+        let view = ChromeView {
+            url: String::new(),
+            hover: String::new(),
+            title: String::new(),
+            tcp: false,
+            tor: true,
+            can_go_back: false,
+            can_go_forward: false,
+            load_error: String::new(),
+        };
+        assert!(view.load_error.is_empty());
     }
 }

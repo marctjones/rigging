@@ -87,6 +87,22 @@ impl HostGui {
 
             let webview_rect = ctx.available_rect_before_wrap();
             paint_dialogs(ctx, webview_rect);
+            if !view.load_error.is_empty() {
+                egui::Area::new(egui::Id::new("load-error"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(webview_rect.min + egui::vec2(16.0, 16.0))
+                    .show(ctx, |ui| {
+                        egui::Frame::default()
+                            .fill(ui.visuals().window_fill)
+                            .stroke(ui.visuals().window_stroke)
+                            .inner_margin(12.0)
+                            .show(ui, |ui| {
+                                ui.set_max_width((webview_rect.width() - 48.0).max(240.0));
+                                ui.heading("Could not load this page");
+                                ui.label(&view.load_error);
+                            });
+                    });
+            }
             let scale = ctx.pixels_per_point();
             let size = Size2D::new(webview_rect.width(), webview_rect.height()) * scale;
             if let Some(webview) = webview.as_ref() {
@@ -117,7 +133,9 @@ impl HostGui {
             }
         });
 
-        self.rendering_context.parent_context().prepare_for_rendering();
+        self.rendering_context
+            .parent_context()
+            .prepare_for_rendering();
         self.context.paint(winit_window);
         self.rendering_context.parent_context().present();
         commands

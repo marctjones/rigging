@@ -98,6 +98,30 @@ pub struct CommittedLoad {
     pub egress: String,
 }
 
+/// A document load that failed, kept so the window can name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadFailure {
+    pub url: String,
+    pub message: String,
+    pub certificate: bool,
+}
+
+impl LoadFailure {
+    /// One line the chrome and the error overlay can show.
+    pub fn chrome_line(&self) -> String {
+        if self.certificate {
+            let reason = self
+                .message
+                .strip_prefix("ssl:")
+                .map(str::trim)
+                .unwrap_or(self.message.as_str());
+            format!("Certificate error loading {}: {reason}", self.url)
+        } else {
+            format!("Load failed: {} — {}", self.url, self.message)
+        }
+    }
+}
+
 /// Egress a click on a resolved link would use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedLink {
@@ -112,6 +136,7 @@ pub struct RiggingNetwork {
     policy: RwLock<Policy>,
     sticky: RwLock<StickyHosts>,
     committed: RwLock<Option<CommittedLoad>>,
+    last_failure: RwLock<Option<LoadFailure>>,
     /// Unix sockets and pipes already used for a host and port.
     local_endpoints: RwLock<HashMap<(String, u16), PathBuf>>,
     /// Last local endpoint used for a host, so a later port can find a sibling.
@@ -126,6 +151,7 @@ impl RiggingNetwork {
             policy: RwLock::new(policy),
             sticky: RwLock::new(StickyHosts::default()),
             committed: RwLock::new(None),
+            last_failure: RwLock::new(None),
             local_endpoints: RwLock::new(HashMap::new()),
             host_endpoints: RwLock::new(HashMap::new()),
             #[cfg(feature = "tor")]
@@ -164,6 +190,35 @@ impl RiggingNetwork {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    /// Last document load that failed, if the window has not loaded a document since.
+    pub fn last_load_failure(&self) -> Option<LoadFailure> {
+        self.last_failure
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn note_load_failure(&self, url: &ParsedUrl, error: &TransportError) {
+        let message = error.to_string();
+        let failure = LoadFailure {
+            url: url.serialize(),
+            certificate: matches!(error, TransportError::Certificate(_))
+                || message.starts_with("ssl:"),
+            message,
+        };
+        *self
+            .last_failure
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(failure);
+    }
+
+    fn clear_load_failure(&self) {
+        *self
+            .last_failure
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
 
     /// Resolve `href` against `base` with the same parse, join, sticky host, and
@@ -220,23 +275,44 @@ impl RiggingNetwork {
         if is_about_blank(&request.url, &url) {
             return Ok(about_blank_response(&request.url));
         }
-        let mut egress = self.choose_egress(&url)?;
+        let document = is_document_fetch(&request);
+        let mut egress = match self.choose_egress(&url) {
+            Ok(egress) => egress,
+            Err(error) => {
+                if document {
+                    self.note_load_failure(&url, &error);
+                }
+                return Err(error);
+            }
+        };
         if self.should_upgrade_to_http3(&url, &egress) {
             egress = "udp".into();
         }
-        let document = is_document_fetch(&request);
         let (response, used) = match self.fetch_on_egress(&url, &request, &egress).await {
             Ok(response) => (response, egress),
             Err(error) if self.may_retry_http3(&url, &egress) => {
                 match self.fetch_udp(&url, &request).await {
                     Ok(response) => (response, "udp".into()),
-                    Err(_) => return Err(error),
+                    Err(_) => {
+                        if document {
+                            self.note_load_failure(&url, &error);
+                        }
+                        return Err(error);
+                    }
                 }
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                if document {
+                    self.note_load_failure(&url, &error);
+                }
+                return Err(error);
+            }
         };
         record_egress(&used);
         log::info!("fetch used {used} {}", request.method);
+        if document {
+            self.clear_load_failure();
+        }
         self.note_committed_load(&url, &used, document);
         Ok(response)
     }
@@ -319,7 +395,14 @@ impl RiggingNetwork {
             ));
         }
         let egress = self.choose_egress(&parsed)?;
-        let response = self.read_file(&parsed).await?;
+        let response = match self.read_file(&parsed).await {
+            Ok(response) => response,
+            Err(error) => {
+                self.note_load_failure(&parsed, &error);
+                return Err(error);
+            }
+        };
+        self.clear_load_failure();
         self.note_committed_load(&parsed, &egress, true);
         Ok(response)
     }
@@ -416,13 +499,7 @@ impl RiggingNetwork {
             let peer = unix_peer(&stream, &socket);
             let path_and_query = path_and_query(&http_path, url.query.as_deref());
             let response = self
-                .speak_maybe_tls(
-                    stream,
-                    url,
-                    request,
-                    &path_and_query,
-                    url.host.is_some(),
-                )
+                .speak_maybe_tls(stream, url, request, &path_and_query, url.host.is_some())
                 .await?;
             Ok(finish(url, response, peer))
         }
@@ -772,15 +849,8 @@ impl RiggingNetwork {
                 .await
                 .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
             let peer = unix_peer(&stream, &socket);
-            self.websocket_maybe_tls(
-                stream,
-                url,
-                request,
-                url.host.is_some(),
-                peer,
-                &http_path,
-            )
-            .await
+            self.websocket_maybe_tls(stream, url, request, url.host.is_some(), peer, &http_path)
+                .await
         }
         #[cfg(not(unix))]
         {
@@ -803,28 +873,14 @@ impl RiggingNetwork {
             if pipe::is_fifo(&endpoint) {
                 let stream = open_fifo_duplex(&endpoint).await?;
                 return self
-                    .websocket_maybe_tls(
-                        stream,
-                        url,
-                        request,
-                        url.host.is_some(),
-                        peer,
-                        &http_path,
-                    )
+                    .websocket_maybe_tls(stream, url, request, url.host.is_some(), peer, &http_path)
                     .await;
             }
             let stream = tokio::net::UnixStream::connect(&endpoint)
                 .await
                 .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
-            self.websocket_maybe_tls(
-                stream,
-                url,
-                request,
-                url.host.is_some(),
-                peer,
-                &http_path,
-            )
-            .await
+            self.websocket_maybe_tls(stream, url, request, url.host.is_some(), peer, &http_path)
+                .await
         }
         #[cfg(windows)]
         {
@@ -880,14 +936,7 @@ impl RiggingNetwork {
             )
             .await
         } else {
-            open_on_stream(
-                stream,
-                &handshake,
-                request,
-                host_header.as_deref(),
-                peer,
-            )
-            .await
+            open_on_stream(stream, &handshake, request, host_header.as_deref(), peer).await
         }
     }
 
@@ -905,10 +954,7 @@ impl RiggingNetwork {
     }
 
     #[cfg(unix)]
-    fn resolve_pipe(
-        &self,
-        url: &ParsedUrl,
-    ) -> Result<(PathBuf, String, String), TransportError> {
+    fn resolve_pipe(&self, url: &ParsedUrl) -> Result<(PathBuf, String, String), TransportError> {
         if let Ok((endpoint, http_path)) = pipe::navigate_pipe_path(&url.path) {
             self.remember_local_endpoint(url, &endpoint);
             let identity = endpoint.to_string_lossy().into_owned();
@@ -1153,9 +1199,9 @@ fn needs_tls(url: &ParsedUrl) -> bool {
 }
 
 fn tls_server_name(url: &ParsedUrl) -> Result<&str, TransportError> {
-    url.host.as_deref().ok_or_else(|| {
-        TransportError::ConnectionFailed("TLS needs a host name on the URL".into())
-    })
+    url.host
+        .as_deref()
+        .ok_or_else(|| TransportError::ConnectionFailed("TLS needs a host name on the URL".into()))
 }
 
 fn http_path_for_local(url: &ParsedUrl) -> String {
@@ -1790,10 +1836,7 @@ mod tests {
             .await
             .unwrap();
         let reply = socket.recv().await.unwrap();
-        assert_eq!(
-            reply,
-            Some(crate::WebSocketMessage::Text("ping".into()))
-        );
+        assert_eq!(reply, Some(crate::WebSocketMessage::Text("ping".into())));
         server.await.unwrap();
     }
 
@@ -2157,9 +2200,7 @@ mod tests {
         let certs = rustls_pemfile::certs(&mut &cert[..])
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        let key = rustls_pemfile::private_key(&mut &key[..])
-            .unwrap()
-            .unwrap();
+        let key = rustls_pemfile::private_key(&mut &key[..]).unwrap().unwrap();
         let provider = rustls::crypto::aws_lc_rs::default_provider();
         let mut config = rustls::ServerConfig::builder_with_provider(provider.into())
             .with_safe_default_protocol_versions()
@@ -2216,10 +2257,28 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
+            error.to_string().starts_with("ssl:"),
+            "certificate failures must keep the ssl prefix Servo reads: {error}"
+        );
+        assert!(
             error.to_string().to_ascii_lowercase().contains("cert")
                 || error.to_string().contains("ssl")
                 || error.to_string().contains("UnknownIssuer"),
             "{error}"
+        );
+        let failure = network
+            .last_load_failure()
+            .expect("failed document load is recorded");
+        assert!(failure.certificate, "{failure:?}");
+        assert!(
+            failure.chrome_line().contains("Certificate error loading"),
+            "{}",
+            failure.chrome_line()
+        );
+        assert!(
+            failure.chrome_line().contains(&url),
+            "{}",
+            failure.chrome_line()
         );
     }
 
@@ -2430,10 +2489,7 @@ mod tests {
                     .read(true)
                     .open(&server_path)
                     .unwrap();
-                let writer = std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&back)
-                    .unwrap();
+                let writer = std::fs::OpenOptions::new().write(true).open(&back).unwrap();
                 (reader, writer)
             })
             .await

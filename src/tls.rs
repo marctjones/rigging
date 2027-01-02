@@ -106,7 +106,6 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for CloseNotifyEof<S> {
     }
 }
 
-
 /// rustls client config for QUIC. HTTP/3 offers ALPN `h3` and uses TLS 1.3.
 pub(crate) fn quic_rustls_client_config() -> Result<rustls::ClientConfig, TransportError> {
     let trust = current_tls_trust();
@@ -127,12 +126,15 @@ pub(crate) fn quic_rustls_client_config() -> Result<rustls::ClientConfig, Transp
             .with_custom_certificate_verifier(Arc::new(IgnoreCertificateErrors))
             .with_no_client_auth()
     } else {
-        builder
-            .with_root_certificates(roots)
-            .with_no_client_auth()
+        builder.with_root_certificates(roots).with_no_client_auth()
     };
     config.alpn_protocols = vec![b"h3".to_vec()];
     Ok(config)
+}
+
+/// Map a rustls or name error to a certificate failure Servo can name.
+pub(crate) fn certificate_error(error: impl std::fmt::Display) -> TransportError {
+    TransportError::Certificate(error.to_string())
 }
 
 /// Terminate TLS on `stream`. `offer_http2` offers ALPN `h2` then `http/1.1`.
@@ -154,7 +156,7 @@ where
     let provider = rustls::crypto::aws_lc_rs::default_provider();
     let builder = rustls::ClientConfig::builder_with_provider(provider.into())
         .with_safe_default_protocol_versions()
-        .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+        .map_err(certificate_error)?;
 
     let mut config = if trust.ignore_certificate_errors {
         builder
@@ -162,9 +164,7 @@ where
             .with_custom_certificate_verifier(Arc::new(IgnoreCertificateErrors))
             .with_no_client_auth()
     } else {
-        builder
-            .with_root_certificates(roots)
-            .with_no_client_auth()
+        builder.with_root_certificates(roots).with_no_client_auth()
     };
 
     if offer_http2 {
@@ -174,12 +174,11 @@ where
     }
 
     let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-    let name = ServerName::try_from(server_name.to_string())
-        .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
+    let name = ServerName::try_from(server_name.to_string()).map_err(certificate_error)?;
     let tls = connector
         .connect(name, stream)
         .await
-        .map_err(|error| TransportError::ConnectionFailed(format!("ssl: {error}")))?;
+        .map_err(certificate_error)?;
     let http2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
     Ok(TlsSession {
         stream: CloseNotifyEof::new(tls),
@@ -187,10 +186,7 @@ where
     })
 }
 
-fn add_pem_roots(
-    roots: &mut rustls::RootCertStore,
-    path: &PathBuf,
-) -> Result<(), TransportError> {
+fn add_pem_roots(roots: &mut rustls::RootCertStore, path: &PathBuf) -> Result<(), TransportError> {
     let file = std::fs::File::open(path)
         .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
     let mut reader = BufReader::new(file);

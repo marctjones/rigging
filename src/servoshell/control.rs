@@ -18,21 +18,19 @@ pub(crate) fn start_control_socket(path: &Path) {
         Err(error) => {
             eprintln!("control socket bind failed: {error}");
             return;
-        },
+        }
     };
     if let Err(error) = listener.set_nonblocking(true) {
         eprintln!("control socket nonblocking failed: {error}");
         return;
     }
-    thread::spawn(move || {
-        loop {
-            match listener.accept() {
-                Ok((stream, _)) => handle_client(stream),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(std::time::Duration::from_millis(20));
-                },
-                Err(_) => break,
+    thread::spawn(move || loop {
+        match listener.accept() {
+            Ok((stream, _)) => handle_client(stream),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(std::time::Duration::from_millis(20));
             }
+            Err(_) => break,
         }
     });
 }
@@ -71,9 +69,12 @@ fn handle_client(stream: UnixStream) {
             let view = crate::embed::chrome::current_chrome_url().replace(' ', "_");
             let hover = crate::embed::chrome::current_hover_chrome().replace(' ', "_");
             let hover_egress = crate::embed::chrome::current_hover_egress();
+            let load_error = crate::last_load_failure()
+                .map(|failure| failure.chrome_line().replace(' ', "_"))
+                .unwrap_or_default();
             let _ = writeln!(
                 writer,
-                "tcp={} tor={} udp={} sticky={} fetches_tcp={} fetches_tor={} egress={} chrome={} stored={} view={} hover={} hover_egress={} title={}",
+                "tcp={} tor={} udp={} sticky={} fetches_tcp={} fetches_tor={} egress={} chrome={} stored={} view={} hover={} hover_egress={} title={} load_error={}",
                 policy.tcp as u8,
                 policy.tor as u8,
                 policy.udp as u8,
@@ -86,7 +87,8 @@ fn handle_client(stream: UnixStream) {
                 view,
                 hover,
                 hover_egress,
-                title.replace(' ', "_")
+                title.replace(' ', "_"),
+                load_error
             );
             continue;
         }
@@ -103,10 +105,10 @@ fn handle_client(stream: UnixStream) {
                         link.chrome_url.replace(' ', "_"),
                         link.stored_url.replace(' ', "_")
                     );
-                },
+                }
                 Err(error) => {
                     let _ = writeln!(writer, "error {error}");
-                },
+                }
             }
             continue;
         }

@@ -115,7 +115,8 @@ pub mod servoshell;
 
 // Transport layer re-exports
 pub use network::{
-    egress_counts, reset_egress_counts, CommittedLoad, EgressCounts, ResolvedLink, RiggingNetwork,
+    egress_counts, reset_egress_counts, CommittedLoad, EgressCounts, LoadFailure, ResolvedLink,
+    RiggingNetwork,
 };
 pub use tls::{current_tls_trust, set_tls_trust, TlsTrust};
 pub use policy::{select_egress, select_egress_with_sticky, Policy, StickyHosts};
@@ -128,8 +129,8 @@ pub use types::{Transport, TransportChain, TransportError};
 
 #[cfg(feature = "servo")]
 pub use servo_network::{
-    chrome_url_for_stored, committed_load, current_policy, install_servo_network, resolve_link,
-    set_policy,
+    chrome_url_for_stored, committed_load, current_policy, install_servo_network, last_load_failure,
+    resolve_link, set_policy,
 };
 
 #[cfg(feature = "unix")]

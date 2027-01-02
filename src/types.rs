@@ -172,6 +172,11 @@ pub enum TransportError {
     #[error("Connection failed: {0}")]
     ConnectionFailed(String),
 
+    /// TLS handshake or certificate check failed. Display starts with `ssl:`
+    /// so Servo can show the certificate error page.
+    #[error("ssl: {0}")]
+    Certificate(String),
+
     #[error("Transport not available: {0}")]
     NotAvailable(String),
 
@@ -201,7 +206,9 @@ impl From<rigging_contract::NetError> for TransportError {
             rigging_contract::NetError::NotAvailable(message) => {
                 TransportError::NotAvailable(message)
             }
-            rigging_contract::NetError::Refused(message) => TransportError::ConnectionFailed(message),
+            rigging_contract::NetError::Refused(message) => {
+                TransportError::ConnectionFailed(message)
+            }
         }
     }
 }
@@ -231,6 +238,16 @@ mod tests {
     fn test_transport_chain_display() {
         let chain = TransportChain::new(vec![Transport::Tor, Transport::Unix]);
         assert_eq!(chain.to_string(), "tor+unix");
+    }
+
+    #[test]
+    fn certificate_errors_keep_the_ssl_prefix() {
+        let error = TransportError::Certificate("invalid peer certificate: UnknownIssuer".into());
+        assert_eq!(
+            error.to_string(),
+            "ssl: invalid peer certificate: UnknownIssuer"
+        );
+        assert!(error.to_string().starts_with("ssl:"));
     }
 
     #[test]

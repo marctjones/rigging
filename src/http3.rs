@@ -165,10 +165,8 @@ async fn exchange_one(
 
     let connecting = endpoint
         .connect(dest, server_name)
-        .map_err(|error| TransportError::ConnectionFailed(format!("ssl: {error}")))?;
-    let quic = connecting
-        .await
-        .map_err(|error| TransportError::ConnectionFailed(format!("ssl: {error}")))?;
+        .map_err(crate::tls::certificate_error)?;
+    let quic = connecting.await.map_err(crate::tls::certificate_error)?;
 
     let h3_conn = h3_quinn::Connection::new(quic);
     let (mut driver, mut sender) = h3::client::new(h3_conn)

@@ -2,14 +2,16 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Page dialogs and `<select>` dropdowns for the headed window.
+//! Page dialogs, file pickers, and `<select>` dropdowns for the headed window.
 //!
 //! Servo asks the embedder to show these. The window paints them and
 //! sends the user's choice back so the page can continue.
 
+use std::path::{Path, PathBuf};
+
 use servo::{
-    AlertDialog, ConfirmDialog, DeviceIntRect, EmbedderControlId, PromptDialog, SelectElement,
-    SelectElementOption, SelectElementOptionOrOptgroup, SimpleDialog,
+    AlertDialog, ConfirmDialog, DeviceIntRect, EmbedderControlId, FilePicker, PromptDialog,
+    SelectElement, SelectElementOption, SelectElementOptionOrOptgroup, SimpleDialog,
 };
 
 /// The minimum width of dialog boxes, for the sake of consistency.
@@ -19,7 +21,14 @@ pub(crate) enum Dialog {
     Alert(Option<AlertDialog>),
     Confirm(Option<ConfirmDialog>),
     Prompt(Option<PromptDialog>),
-    SelectElement { maybe_prompt: Option<SelectElement> },
+    SelectElement {
+        maybe_prompt: Option<SelectElement>,
+    },
+    File {
+        maybe_picker: Option<FilePicker>,
+        directory: PathBuf,
+        selected: Vec<PathBuf>,
+    },
 }
 
 impl Dialog {
@@ -34,6 +43,16 @@ impl Dialog {
     pub(crate) fn new_select_element_dialog(prompt: SelectElement) -> Self {
         Dialog::SelectElement {
             maybe_prompt: Some(prompt),
+        }
+    }
+
+    pub(crate) fn new_file_dialog(picker: FilePicker) -> Self {
+        let directory = starting_directory(picker.current_paths());
+        let selected = picker.current_paths().to_vec();
+        Dialog::File {
+            maybe_picker: Some(picker),
+            directory,
+            selected,
         }
     }
 
@@ -275,6 +294,11 @@ impl Dialog {
 
                 is_open
             }
+            Dialog::File {
+                maybe_picker,
+                directory,
+                selected,
+            } => update_file_picker(maybe_picker, directory, selected, ctx),
         }
     }
 
@@ -283,6 +307,7 @@ impl Dialog {
             Dialog::SelectElement { maybe_prompt, .. } => {
                 maybe_prompt.as_ref().map(|element| element.id())
             }
+            Dialog::File { maybe_picker, .. } => maybe_picker.as_ref().map(|picker| picker.id()),
             Dialog::Alert(_) | Dialog::Confirm(_) | Dialog::Prompt(_) => None,
         }
     }
@@ -309,4 +334,215 @@ fn make_dialog_label(message: &str, ui: &mut egui::Ui, input_text: Option<&mut S
         frame.content_ui.text_edit_singleline(input_text);
     }
     frame.end(ui);
+}
+
+fn starting_directory(current_paths: &[PathBuf]) -> PathBuf {
+    if let Some(path) = current_paths.first() {
+        if path.is_dir() {
+            return path.clone();
+        }
+        if let Some(parent) = path.parent() {
+            if parent.is_dir() {
+                return parent.to_path_buf();
+            }
+        }
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+fn picker_filters(picker: &FilePicker) -> Vec<String> {
+    picker
+        .filter_patterns()
+        .iter()
+        .map(|pattern| pattern.0.trim_start_matches('.').to_ascii_lowercase())
+        .filter(|pattern| !pattern.is_empty())
+        .collect()
+}
+
+fn file_matches_filters(path: &Path, filters: &[String]) -> bool {
+    if filters.is_empty() {
+        return true;
+    }
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| {
+            let ext = ext.to_ascii_lowercase();
+            filters.iter().any(|filter| filter == &ext || filter == "*")
+        })
+        .unwrap_or(false)
+}
+
+pub(crate) fn list_picker_entries(
+    directory: &Path,
+    filters: &[String],
+    directories_only: bool,
+) -> Vec<(String, PathBuf, bool)> {
+    let mut entries = Vec::new();
+    let Ok(read) = std::fs::read_dir(directory) else {
+        return entries;
+    };
+    for entry in read.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let is_dir = path.is_dir();
+        if directories_only && !is_dir {
+            continue;
+        }
+        if !is_dir && !file_matches_filters(&path, filters) {
+            continue;
+        }
+        entries.push((name, path, is_dir));
+    }
+    entries.sort_by(|left, right| match (left.2, right.2) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        _ => left
+            .0
+            .to_ascii_lowercase()
+            .cmp(&right.0.to_ascii_lowercase()),
+    });
+    entries
+}
+
+fn update_file_picker(
+    maybe_picker: &mut Option<FilePicker>,
+    directory: &mut PathBuf,
+    selected: &mut Vec<PathBuf>,
+    ctx: &egui::Context,
+) -> bool {
+    let Some(picker) = maybe_picker.as_ref() else {
+        return false;
+    };
+    let allow_multiple = picker.allow_select_multiple();
+    let select_directory = picker.select_directory();
+    let filters = picker_filters(picker);
+    let mut action = FilePickerAction::Continue;
+
+    egui::Modal::new("FilePicker".into()).show(ctx, |ui| {
+        ui.set_min_width(420.0);
+        ui.heading(if select_directory {
+            "Choose a folder"
+        } else {
+            "Choose a file"
+        });
+        ui.label(directory.display().to_string());
+        ui.horizontal(|ui| {
+            if ui.button("Up").clicked() {
+                if let Some(parent) = directory.parent() {
+                    *directory = parent.to_path_buf();
+                }
+            }
+        });
+        egui::ScrollArea::vertical()
+            .max_height(280.0)
+            .show(ui, |ui| {
+                for (name, path, is_dir) in
+                    list_picker_entries(directory, &filters, select_directory)
+                {
+                    let label = if is_dir { format!("{name}/") } else { name };
+                    let is_selected = selected.iter().any(|chosen| chosen == &path);
+                    if ui.selectable_label(is_selected, label).clicked() {
+                        if is_dir && !select_directory {
+                            *directory = path;
+                            selected.clear();
+                        } else if allow_multiple {
+                            if let Some(index) = selected.iter().position(|chosen| chosen == &path)
+                            {
+                                selected.remove(index);
+                            } else {
+                                selected.push(path);
+                            }
+                        } else {
+                            selected.clear();
+                            selected.push(path);
+                        }
+                    }
+                }
+            });
+        if !selected.is_empty() {
+            let names: Vec<String> = selected
+                .iter()
+                .filter_map(|path| {
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                })
+                .collect();
+            ui.label(format!("Selected: {}", names.join(", ")));
+        }
+        ui.horizontal(|ui| {
+            let can_open = if select_directory {
+                directory.is_dir()
+            } else {
+                !selected.is_empty()
+            };
+            let enter = can_open && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if ui
+                .add_enabled(can_open, egui::Button::new("Open"))
+                .clicked()
+                || enter
+            {
+                if select_directory && selected.is_empty() {
+                    selected.push(directory.clone());
+                }
+                action = FilePickerAction::Submit;
+            }
+            if ui.button("Cancel").clicked()
+                || ui.input(|input| input.key_pressed(egui::Key::Escape))
+            {
+                action = FilePickerAction::Dismiss;
+            }
+        });
+    });
+
+    match action {
+        FilePickerAction::Dismiss => {
+            if let Some(picker) = maybe_picker.take() {
+                picker.dismiss();
+            }
+            false
+        }
+        FilePickerAction::Submit => {
+            if let Some(mut picker) = maybe_picker.take() {
+                picker.select(selected);
+                picker.submit();
+            }
+            false
+        }
+        FilePickerAction::Continue => true,
+    }
+}
+
+enum FilePickerAction {
+    Dismiss,
+    Submit,
+    Continue,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn picker_lists_files_and_honors_extension_filters() {
+        let dir = std::env::temp_dir().join(format!("rigging-file-picker-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("keep.txt"), b"a").unwrap();
+        fs::write(dir.join("skip.bin"), b"b").unwrap();
+        fs::create_dir(dir.join("nested")).unwrap();
+        let entries = list_picker_entries(&dir, &["txt".into()], false);
+        let names: Vec<_> = entries.iter().map(|entry| entry.0.as_str()).collect();
+        assert!(names.contains(&"nested"));
+        assert!(names.contains(&"keep.txt"));
+        assert!(!names.contains(&"skip.bin"));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
