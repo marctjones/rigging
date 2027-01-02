@@ -65,6 +65,7 @@ impl HostGui {
         winit_window: &Window,
         webview: Option<WebView>,
         view: &ChromeView,
+        mut paint_dialogs: impl FnMut(&egui::Context, egui::Rect),
     ) -> Vec<ChromeCommand> {
         self.rendering_context
             .make_current()
@@ -85,6 +86,7 @@ impl HostGui {
             *toolbar_height = outer.response.rect.max.y;
 
             let webview_rect = ctx.available_rect_before_wrap();
+            paint_dialogs(ctx, webview_rect);
             let scale = ctx.pixels_per_point();
             let size = Size2D::new(webview_rect.width(), webview_rect.height()) * scale;
             if let Some(webview) = webview.as_ref() {

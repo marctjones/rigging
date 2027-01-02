@@ -183,6 +183,9 @@ impl App {
                 crate::embed::chrome::ChromeCommand::Back => {
                     webview.go_back(1);
                 },
+                crate::embed::chrome::ChromeCommand::Forward => {
+                    webview.go_forward(1);
+                },
                 crate::embed::chrome::ChromeCommand::Reload => webview.reload(),
                 crate::embed::chrome::ChromeCommand::SetTcp(on) => {
                     let mut policy = crate::current_policy().unwrap_or_else(crate::Policy::compass);

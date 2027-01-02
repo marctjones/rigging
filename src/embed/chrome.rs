@@ -23,6 +23,7 @@ pub struct ChromeView {
     pub tcp: bool,
     pub tor: bool,
     pub can_go_back: bool,
+    pub can_go_forward: bool,
 }
 
 /// Commands the host toolbar can issue. The next fetch uses the new policy.
@@ -30,6 +31,7 @@ pub struct ChromeView {
 pub enum ChromeCommand {
     Navigate(String),
     Back,
+    Forward,
     Reload,
     SetTcp(bool),
     SetStickyHost(bool),

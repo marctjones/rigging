@@ -5,9 +5,10 @@
 //! Minimal headed window implementation for Rigging
 //!
 //! Extracted from servoshell's headed_window.rs with browser chrome removed.
-//! No egui, no dialogs, no toolbar - just window + webrender + input handling.
+//! Host chrome, wheel scroll, and page dialogs live on this window.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use euclid::{Point2D, Rect, Scale, Size2D};
@@ -15,23 +16,28 @@ use log::{info, trace};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use servo::{
     Cursor, DeviceIndependentIntRect, DeviceIndependentPixel, DeviceIntPoint, DeviceIntRect,
-    DeviceIntSize, DevicePixel, InputEvent, MouseButton as ServoMouseButton, MouseButtonAction,
-    MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, OffscreenRenderingContext,
-    RenderingContext, ScreenGeometry, WebView, WindowRenderingContext, convert_rect_to_css_pixel,
+    DeviceIntSize, DevicePixel, EmbedderControl, EmbedderControlId, InputEvent,
+    MouseButton as ServoMouseButton, MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent,
+    MouseMoveEvent, OffscreenRenderingContext, RenderingContext, ScreenGeometry, WebView, WebViewId,
+    WheelDelta, WheelEvent, WheelMode, WindowRenderingContext, convert_rect_to_css_pixel,
 };
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::ModifiersState;
 #[cfg(target_os = "linux")]
 use winit::platform::wayland::WindowAttributesExtWayland;
 
+use super::dialog::Dialog;
 use super::host_gui::HostGui;
-use super::keyutils::keyboard_event_from_winit;
+use super::keyutils::{keyboard_event_from_winit, keyboard_modifiers_from_winit_modifiers};
 use crate::embed::chrome::{self, ChromeCommand, ChromeView};
 use crate::servoshell::stubs::ServoShellPreferences;
 use crate::servoshell::running_app_state::RunningAppState;
-use crate::servoshell::window::{MIN_WINDOW_INNER_SIZE, PlatformWindow, ServoShellWindow, ServoShellWindowId};
+use crate::servoshell::window::{
+    LINE_HEIGHT, LINE_WIDTH, MIN_WINDOW_INNER_SIZE, PlatformWindow, ServoShellWindow,
+    ServoShellWindowId,
+};
 
 // Helper functions for coordinate conversion (from servoshell's geometry module)
 fn winit_position_to_euclid_point(
@@ -63,6 +69,8 @@ pub struct Window {
     last_mouse_position: Cell<Option<PhysicalPosition<f64>>>,
     host_gui: Option<RefCell<HostGui>>,
     window_title: String,
+    /// Page dialogs and select dropdowns waiting for a user response.
+    dialogs: RefCell<HashMap<WebViewId, Vec<Dialog>>>,
 }
 
 #[allow(dead_code)] // Some methods unused but preserved from servoshell API
@@ -171,6 +179,7 @@ impl Window {
             last_mouse_position: Cell::new(None),
             host_gui,
             window_title,
+            dialogs: RefCell::new(HashMap::new()),
         });
 
         // Show window after all setup is complete
@@ -226,6 +235,10 @@ impl Window {
                 .as_ref()
                 .map(|webview| webview.can_go_back())
                 .unwrap_or(false),
+            can_go_forward: webview
+                .as_ref()
+                .map(|webview| webview.can_go_forward())
+                .unwrap_or(false),
         }
     }
 
@@ -248,6 +261,9 @@ impl Window {
                 },
                 ChromeCommand::Back => {
                     webview.go_back(1);
+                },
+                ChromeCommand::Forward => {
+                    webview.go_forward(1);
                 },
                 ChromeCommand::Reload => webview.reload(),
                 ChromeCommand::SetTcp(on) => {
@@ -286,6 +302,53 @@ impl Window {
             self.apply_commands(window, pending);
             self.winit_window.request_redraw();
         }
+    }
+
+    pub(crate) fn for_each_active_dialog(
+        &self,
+        window: &ServoShellWindow,
+        callback: impl Fn(&mut Dialog) -> bool,
+    ) {
+        let Some(active_webview) = window.active_webview() else {
+            return;
+        };
+        let mut dialogs = self.dialogs.borrow_mut();
+        let Some(dialogs) = dialogs.get_mut(&active_webview.id()) else {
+            return;
+        };
+        if dialogs.is_empty() {
+            return;
+        }
+        dialogs.retain_mut(callback);
+    }
+
+    fn add_dialog(&self, webview_id: WebViewId, dialog: Dialog) {
+        self.dialogs
+            .borrow_mut()
+            .entry(webview_id)
+            .or_default()
+            .push(dialog);
+        self.winit_window.request_redraw();
+    }
+
+    fn remove_dialog(&self, webview_id: WebViewId, embedder_control_id: EmbedderControlId) {
+        let mut dialogs = self.dialogs.borrow_mut();
+        if let Some(dialogs) = dialogs.get_mut(&webview_id) {
+            dialogs.retain(|dialog| dialog.embedder_control_id() != Some(embedder_control_id));
+        }
+        dialogs.retain(|_, dialogs| !dialogs.is_empty());
+    }
+
+    fn has_active_dialog_for_webview(&self, webview_id: WebViewId) -> bool {
+        let mut dialogs = self.dialogs.borrow_mut();
+        dialogs.retain(|_, dialogs| !dialogs.is_empty());
+        dialogs.contains_key(&webview_id)
+    }
+
+    fn dialog_captures_input(&self, window: &ServoShellWindow) -> bool {
+        window
+            .active_webview()
+            .is_some_and(|webview| self.has_active_dialog_for_webview(webview.id()))
     }
 }
 
@@ -544,6 +607,11 @@ impl PlatformWindow for Window {
                         &self.winit_window,
                         window.active_webview(),
                         &view,
+                        |ctx, webview_rect| {
+                            self.for_each_active_dialog(window, |dialog| {
+                                dialog.update(ctx, webview_rect)
+                            });
+                        },
                     );
                     self.apply_commands(window, commands);
                 } else {
@@ -562,7 +630,7 @@ impl PlatformWindow for Window {
             },
             WindowEvent::CursorMoved { position, .. } => {
                 self.last_mouse_position.set(Some(position));
-                if self.pointer_over_toolbar(position) {
+                if self.pointer_over_toolbar(position) || self.dialog_captures_input(window) {
                     return;
                 }
                 if let Some(webview) = window.active_webview() {
@@ -579,6 +647,9 @@ impl PlatformWindow for Window {
                 }
             },
             WindowEvent::CursorLeft { .. } => {
+                if self.dialog_captures_input(window) {
+                    return;
+                }
                 if let Some(webview) = window.active_webview() {
                     webview.notify_input_event(InputEvent::MouseLeftViewport(
                         MouseLeftViewportEvent::default(),
@@ -590,7 +661,7 @@ impl PlatformWindow for Window {
                     .last_mouse_position
                     .get()
                     .is_some_and(|position| self.pointer_over_toolbar(position));
-                if over_toolbar {
+                if over_toolbar || self.dialog_captures_input(window) {
                     return;
                 }
                 if let Some(webview) = window.active_webview() {
@@ -613,11 +684,45 @@ impl PlatformWindow for Window {
                     )));
                 }
             },
+            WindowEvent::MouseWheel { delta, .. } => {
+                let over_toolbar = self
+                    .last_mouse_position
+                    .get()
+                    .is_some_and(|position| self.pointer_over_toolbar(position));
+                if over_toolbar || self.dialog_captures_input(window) {
+                    return;
+                }
+                if let Some(webview) = window.active_webview() {
+                    let (delta_x, delta_y, mode) = match delta {
+                        MouseScrollDelta::LineDelta(delta_x, delta_y) => (
+                            (delta_x * LINE_WIDTH) as f64,
+                            (delta_y * LINE_HEIGHT) as f64,
+                            WheelMode::DeltaPixel,
+                        ),
+                        MouseScrollDelta::PixelDelta(delta) => {
+                            (delta.x, delta.y, WheelMode::DeltaPixel)
+                        },
+                    };
+                    let delta = WheelDelta {
+                        x: delta_x,
+                        y: delta_y,
+                        z: 0.0,
+                        mode,
+                    };
+                    let point = self.webview_relative_mouse_point.get();
+                    webview.notify_input_event(InputEvent::Wheel(WheelEvent::new(
+                        delta,
+                        point.into(),
+                        keyboard_modifiers_from_winit_modifiers(self.modifiers_state.get()),
+                    )));
+                }
+            },
             WindowEvent::KeyboardInput { event, .. } => {
-                if self
-                    .host_gui
-                    .as_ref()
-                    .is_some_and(|gui| gui.borrow().wants_keyboard())
+                if self.dialog_captures_input(window)
+                    || self
+                        .host_gui
+                        .as_ref()
+                        .is_some_and(|gui| gui.borrow().wants_keyboard())
                 {
                     return;
                 }
@@ -640,5 +745,26 @@ impl PlatformWindow for Window {
         _app_event: super::event_loop::AppEvent,
     ) {
         // No custom app event handling needed for Rigging (no egui/accessibility)
+    }
+
+    fn show_embedder_control(&self, webview_id: WebViewId, embedder_control: EmbedderControl) {
+        match embedder_control {
+            EmbedderControl::SelectElement(prompt) => {
+                self.add_dialog(webview_id, Dialog::new_select_element_dialog(prompt));
+            },
+            EmbedderControl::SimpleDialog(simple_dialog) => {
+                self.add_dialog(webview_id, Dialog::new_simple_dialog(simple_dialog));
+            },
+            _ => {},
+        }
+    }
+
+    fn hide_embedder_control(&self, webview_id: WebViewId, embedder_control_id: EmbedderControlId) {
+        self.remove_dialog(webview_id, embedder_control_id);
+        self.winit_window.request_redraw();
+    }
+
+    fn dismiss_embedder_controls_for_webview(&self, webview_id: WebViewId) {
+        self.dialogs.borrow_mut().remove(&webview_id);
     }
 }

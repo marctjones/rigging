@@ -5,6 +5,7 @@
 //! Desktop-specific servoshell implementation
 
 pub mod app;
+pub(crate) mod dialog;
 pub mod event_loop;
 pub mod keyutils;
 pub mod headless_window;

@@ -130,6 +130,7 @@ fn parse_command(line: &str) -> Option<ChromeCommand> {
     }
     match line {
         "back" => Some(ChromeCommand::Back),
+        "forward" => Some(ChromeCommand::Forward),
         "reload" => Some(ChromeCommand::Reload),
         "tcp on" => Some(ChromeCommand::SetTcp(true)),
         "tcp off" => Some(ChromeCommand::SetTcp(false)),
@@ -137,5 +138,20 @@ fn parse_command(line: &str) -> Option<ChromeCommand> {
         "sticky off" => Some(ChromeCommand::SetStickyHost(false)),
         "quit" => Some(ChromeCommand::Quit),
         _ => None,
+    }
+}
+
+#[cfg(all(test, feature = "servo"))]
+mod tests {
+    use super::parse_command;
+    use crate::embed::chrome::ChromeCommand;
+
+    #[test]
+    fn parses_forward_as_a_history_command() {
+        assert!(matches!(
+            parse_command("forward"),
+            Some(ChromeCommand::Forward)
+        ));
+        assert!(matches!(parse_command("back"), Some(ChromeCommand::Back)));
     }
 }
