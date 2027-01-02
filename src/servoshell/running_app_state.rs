@@ -193,6 +193,9 @@ pub(crate) struct RunningAppState {
     /// will be destroyed and shutdown will start at the end of the current event loop.
     exit_scheduled: Rc<Cell<bool>>,
 
+    /// After a new identity, keep the cookie jar empty until late writes settle.
+    cookie_clear_until: Cell<Option<std::time::Instant>>,
+
     /// The set of [`ServoShellWindow`]s that currently exist for this instance of servoshell.
     // This is the last field of the struct to ensure that windows are dropped *after* all
     // other references to the relevant rendering contexts have been destroyed.
@@ -265,6 +268,7 @@ impl RunningAppState {
             user_content_manager,
             achieved_stable_image: Default::default(),
             exit_scheduled: Default::default(),
+            cookie_clear_until: Cell::new(None),
         }
     }
 
@@ -344,14 +348,32 @@ impl RunningAppState {
     pub(crate) fn apply_new_identity(&self, window: &crate::servoshell::window::ServoShellWindow) {
         #[cfg(feature = "tor")]
         crate::tor_new_identity();
+        self.clear_identity_storage();
+        self.cookie_clear_until.set(Some(
+            std::time::Instant::now() + std::time::Duration::from_secs(5),
+        ));
+        for (_, webview) in window.webviews() {
+            webview.reload();
+        }
+    }
+
+    fn clear_identity_storage(&self) {
         let manager = self.servo.site_data_manager();
         let sites = manager.site_data(servo::StorageType::all());
         let names: Vec<String> = sites.iter().map(|site| site.name()).collect();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         manager.clear_site_data(&refs, servo::StorageType::all());
         manager.clear_cookies(None);
-        for (_, webview) in window.webviews() {
-            webview.reload();
+    }
+
+    fn keep_identity_cookies_cleared(&self) {
+        let Some(until) = self.cookie_clear_until.get() else {
+            return;
+        };
+        if std::time::Instant::now() <= until {
+            self.servo.site_data_manager().clear_cookies(None);
+        } else {
+            self.cookie_clear_until.set(None);
         }
     }
 
@@ -391,6 +413,7 @@ impl RunningAppState {
             self.handle_gamepad_events();
         }
 
+        self.keep_identity_cookies_cleared();
         self.servo.spin_event_loop();
         // spin_event_loop() now returns () instead of bool
 
