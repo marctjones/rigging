@@ -88,6 +88,7 @@ pub mod parsed_url;
 pub mod peer;
 pub mod pipe;
 pub mod policy;
+pub mod privacy_rules;
 pub mod transport_url;
 pub mod types;
 pub mod udp;
@@ -100,6 +101,8 @@ pub mod tcp_connector;
 
 #[cfg(feature = "tor")]
 pub mod tor_connector;
+#[cfg(feature = "tor")]
+pub use tor_connector::{TorCircuit, TorStatus};
 
 #[cfg(feature = "servo")]
 mod servo_network;
@@ -122,6 +125,9 @@ pub use network::{
 pub use tls::{current_tls_trust, set_tls_trust, TlsTrust};
 pub use download::{clear_pending_download, pending_download, PendingDownload};
 pub use policy::{select_egress, select_egress_with_sticky, Policy, StickyHosts};
+pub use privacy_rules::{
+    block_third_party_cookies, fingerprint_resistance, set_privacy_rules, FINGERPRINT_SCRIPT,
+};
 pub use rigging_contract::{
     DataRequest, DataResponse, DirectoryEntry, DirectoryListing, FileBody, NetError, Network,
     NetworkFuture, ParsedUrl, Peer, UdpBind, UdpBindRequest, WebSocket, WebSocketMessage,
@@ -135,6 +141,8 @@ pub use servo_network::{
     resolve_link, restore_committed_for_stored, set_policy, show_committed_for_stored,
     stop_active_loads,
 };
+#[cfg(all(feature = "servo", feature = "tor"))]
+pub use servo_network::{tor_new_identity, tor_status};
 
 #[cfg(feature = "unix")]
 pub use unix_connector::UnixConnector;

@@ -182,6 +182,9 @@ pub(crate) struct RunningAppState {
     /// A handle to the Servo instance.
     pub(crate) servo: Servo,
 
+    /// Fingerprint script installed on each document when the host asked for it.
+    pub(crate) user_content_manager: Option<std::rc::Rc<servo::UserContentManager>>,
+
     /// Whether or not the application has achieved stable image output. This is used
     /// for the `exit_after_stable_image` option.
     pub(crate) achieved_stable_image: Rc<Cell<bool>>,
@@ -214,6 +217,16 @@ impl RunningAppState {
         default_preferences: servo::Preferences,
     ) -> Self {
         servo.set_delegate(Rc::new(ServoShellServoDelegate));
+
+        let user_content_manager = if crate::fingerprint_resistance() {
+            let manager = servo::UserContentManager::new(&servo);
+            manager.add_script(std::rc::Rc::new(servo::UserScript::from(
+                crate::FINGERPRINT_SCRIPT,
+            )));
+            Some(std::rc::Rc::new(manager))
+        } else {
+            None
+        };
 
         let gamepad_support = if pref!(dom_gamepad_enabled) {
             GamepadSupport::maybe_new()
@@ -249,6 +262,7 @@ impl RunningAppState {
             webdriver_receiver,
             servoshell_preferences,
             servo,
+            user_content_manager,
             achieved_stable_image: Default::default(),
             exit_scheduled: Default::default(),
         }
@@ -324,6 +338,21 @@ impl RunningAppState {
 
     pub(crate) fn servo(&self) -> &Servo {
         &self.servo
+    }
+
+    /// New identity: isolated Tor client, cleared session data, reload open documents.
+    pub(crate) fn apply_new_identity(&self, window: &crate::servoshell::window::ServoShellWindow) {
+        #[cfg(feature = "tor")]
+        crate::tor_new_identity();
+        let manager = self.servo.site_data_manager();
+        let sites = manager.site_data(servo::StorageType::all());
+        let names: Vec<String> = sites.iter().map(|site| site.name()).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        manager.clear_site_data(&refs, servo::StorageType::all());
+        manager.clear_cookies(None);
+        for (_, webview) in window.webviews() {
+            webview.reload();
+        }
     }
 
     pub(crate) fn schedule_exit(&self) {

@@ -71,6 +71,8 @@ pub enum ChromeCommand {
         name: String,
         on: bool,
     },
+    /// Ask the Tor plugin for a new identity and clear session data.
+    NewIdentity,
     Quit,
 }
 

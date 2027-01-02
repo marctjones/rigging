@@ -296,6 +296,7 @@ impl Window {
                 ChromeCommand::CloseTab => window.close_active_tab(),
                 ChromeCommand::SelectTab(index) => window.select_tab(index),
                 ChromeCommand::Quit => window.schedule_close(),
+                ChromeCommand::NewIdentity => state.apply_new_identity(window),
                 other => {
                     let Some(webview) = window.active_webview() else {
                         continue;
@@ -338,6 +339,7 @@ impl Window {
                         ChromeCommand::NewTab
                         | ChromeCommand::CloseTab
                         | ChromeCommand::SelectTab(_)
+                        | ChromeCommand::NewIdentity
                         | ChromeCommand::Quit => {}
                     }
                 }

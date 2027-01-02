@@ -72,9 +72,13 @@ fn handle_client(stream: UnixStream) {
             let load_error = crate::last_load_failure()
                 .map(|failure| failure.chrome_line().replace(' ', "_"))
                 .unwrap_or_default();
+            #[cfg(feature = "tor")]
+            let tor_line = crate::tor_status().line();
+            #[cfg(not(feature = "tor"))]
+            let tor_line = String::new();
             let _ = writeln!(
                 writer,
-                "tcp={} tor={} udp={} sticky={} fetches_tcp={} fetches_tor={} egress={} chrome={} stored={} view={} hover={} hover_egress={} title={} load_error={} loading={} can_go_back={} can_go_forward={} tabs={} active_tab={} file={} unix={} pipe={} webrtc={} http={} https={} ws={} wss={} https_security={} wss_security={}",
+                "tcp={} tor={} udp={} sticky={} fetches_tcp={} fetches_tor={} egress={} chrome={} stored={} view={} hover={} hover_egress={} title={} load_error={} loading={} can_go_back={} can_go_forward={} tabs={} active_tab={} file={} unix={} pipe={} webrtc={} http={} https={} ws={} wss={} https_security={} wss_security={} {}",
                 policy.tcp as u8,
                 policy.tor as u8,
                 policy.udp as u8,
@@ -104,7 +108,24 @@ fn handle_client(stream: UnixStream) {
                 policy.wss as u8,
                 policy.https_security as u8,
                 policy.wss_security as u8,
+                tor_line,
             );
+            continue;
+        }
+        if line == "tor status" {
+            #[cfg(feature = "tor")]
+            {
+                let _ = writeln!(writer, "{}", crate::tor_status().line());
+            }
+            #[cfg(not(feature = "tor"))]
+            {
+                let _ = writeln!(writer, "error tor is not loaded");
+            }
+            continue;
+        }
+        if line == "new identity" {
+            chrome::push_commands(vec![ChromeCommand::NewIdentity]);
+            let _ = writeln!(writer, "ok");
             continue;
         }
         if let Some(rest) = line.strip_prefix("resolve ") {
@@ -160,6 +181,7 @@ fn parse_command(line: &str) -> Option<ChromeCommand> {
         "sticky on" => Some(ChromeCommand::SetStickyHost(true)),
         "sticky off" => Some(ChromeCommand::SetStickyHost(false)),
         "quit" => Some(ChromeCommand::Quit),
+        "new identity" => Some(ChromeCommand::NewIdentity),
         other => parse_switch(other),
     }
 }

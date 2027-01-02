@@ -273,6 +273,28 @@ pub fn committed_load() -> Option<crate::CommittedLoad> {
         .and_then(|network| network.committed_load())
 }
 
+/// Tor status Rigging reports for the installed network.
+#[cfg(feature = "tor")]
+pub fn tor_status() -> crate::TorStatus {
+    INSTALLED_NETWORK
+        .get()
+        .map(|network| network.tor_status())
+        .unwrap_or(crate::TorStatus {
+            bootstrapped: false,
+            ready: false,
+            identity: 0,
+            circuits: Vec::new(),
+        })
+}
+
+/// Give later Tor streams a new identity. Session data is cleared by the host.
+#[cfg(feature = "tor")]
+pub fn tor_new_identity() {
+    if let Some(network) = INSTALLED_NETWORK.get() {
+        network.tor_new_identity();
+    }
+}
+
 /// Last document load that failed, if the process network is installed.
 pub fn last_load_failure() -> Option<crate::LoadFailure> {
     INSTALLED_NETWORK

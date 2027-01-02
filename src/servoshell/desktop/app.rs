@@ -27,8 +27,8 @@ use crate::servoshell::desktop::event_loop::ServoShellEventLoop;
 // use crate::servoshell::desktop::protocols; // TODO: Re-enable when protocols work
 use crate::servoshell::desktop::tracing::trace_winit_event;
 use crate::servoshell::parser::get_default_url;
-use crate::servoshell::stubs::ServoShellPreferences;
 use crate::servoshell::running_app_state::RunningAppState;
+use crate::servoshell::stubs::ServoShellPreferences;
 use crate::servoshell::window::PlatformWindow;
 
 pub(crate) enum AppState {
@@ -82,7 +82,14 @@ impl App {
     pub fn init(&mut self, active_event_loop: Option<&ActiveEventLoop>) {
         // Use println! because logging isn't set up yet
         println!("\n🚀 Initializing application...");
-        println!("   Mode: {}", if active_event_loop.is_some() { "HEADED (GUI)" } else { "HEADLESS" });
+        println!(
+            "   Mode: {}",
+            if active_event_loop.is_some() {
+                "HEADED (GUI)"
+            } else {
+                "HEADLESS"
+            }
+        );
         println!("   Initial URL: {}", self.initial_url);
 
         // CRITICAL: Initialize resource reader before creating Servo
@@ -176,6 +183,9 @@ impl App {
                 crate::embed::chrome::ChromeCommand::CloseTab => window.close_active_tab(),
                 crate::embed::chrome::ChromeCommand::SelectTab(index) => window.select_tab(index),
                 crate::embed::chrome::ChromeCommand::Quit => window.schedule_close(),
+                crate::embed::chrome::ChromeCommand::NewIdentity => {
+                    state.apply_new_identity(&window);
+                }
                 other => {
                     let Some(webview) = window.active_webview() else {
                         continue;
@@ -188,13 +198,13 @@ impl App {
                                 crate::embed::chrome::mark_webview_load_started(webview.id());
                                 webview.load(servo_url);
                             }
-                        },
+                        }
                         crate::embed::chrome::ChromeCommand::Back => {
                             webview.go_back(1);
-                        },
+                        }
                         crate::embed::chrome::ChromeCommand::Forward => {
                             webview.go_forward(1);
-                        },
+                        }
                         crate::embed::chrome::ChromeCommand::Reload => {
                             crate::embed::chrome::mark_webview_load_started(webview.id());
                             webview.reload();
@@ -204,7 +214,7 @@ impl App {
                             crate::embed::chrome::clear_webview_load_pending(webview.id());
                             crate::embed::chrome::set_current_loading(false);
                             webview.evaluate_javascript("window.stop()", |_| {});
-                        },
+                        }
                         crate::embed::chrome::ChromeCommand::SetTcp(_)
                         | crate::embed::chrome::ChromeCommand::SetStickyHost(_)
                         | crate::embed::chrome::ChromeCommand::SetEgress { .. }
@@ -216,10 +226,11 @@ impl App {
                                     tab.reload();
                                 }
                             }
-                        },
+                        }
                         crate::embed::chrome::ChromeCommand::NewTab
                         | crate::embed::chrome::ChromeCommand::CloseTab
                         | crate::embed::chrome::ChromeCommand::SelectTab(_)
+                        | crate::embed::chrome::ChromeCommand::NewIdentity
                         | crate::embed::chrome::ChromeCommand::Quit => {}
                     }
                 }
@@ -248,10 +259,7 @@ impl App {
         }
     }
 
-    pub fn pump_servo_event_loop(
-        &mut self,
-        active_event_loop: Option<&ActiveEventLoop>,
-    ) -> bool {
+    pub fn pump_servo_event_loop(&mut self, active_event_loop: Option<&ActiveEventLoop>) -> bool {
         let AppState::Running(state) = &self.state else {
             trace!("⚠️  Pump called but not in Running state");
             return false;
@@ -284,7 +292,11 @@ impl ApplicationHandler<AppEvent> for App {
         window_event: WindowEvent,
     ) {
         let now = Instant::now();
-        trace!("⚡ window_event received: {:?} for window {:?}", window_event, window_id);
+        trace!(
+            "⚡ window_event received: {:?} for window {:?}",
+            window_event,
+            window_id
+        );
         trace_winit_event(&window_event, window_id);
         self.t = now;
 
@@ -372,10 +384,7 @@ fn load_userscripts(userscripts_directory: Option<&Path>) -> std::io::Result<Vec
             .collect::<Result<Vec<_>, _>>()?;
         files.sort_unstable();
         for file in files {
-            userscripts.push(UserScript::new(
-                std::fs::read_to_string(&file)?,
-                Some(file),
-            ));
+            userscripts.push(UserScript::new(std::fs::read_to_string(&file)?, Some(file)));
         }
     }
     Ok(userscripts)

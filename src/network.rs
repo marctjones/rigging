@@ -165,6 +165,18 @@ impl RiggingNetwork {
         }
     }
 
+    /// Tor status for the host window. Absent when Tor is not compiled in.
+    #[cfg(feature = "tor")]
+    pub fn tor_status(&self) -> crate::tor_connector::TorStatus {
+        self.tor.status()
+    }
+
+    /// Ask Arti for a new isolated client and drop the site tokens.
+    #[cfg(feature = "tor")]
+    pub fn tor_new_identity(&self) {
+        self.tor.new_identity();
+    }
+
     /// Snapshot of the policy in force for the next fetch.
     pub fn policy(&self) -> Policy {
         self.policy
@@ -329,6 +341,8 @@ impl RiggingNetwork {
             return Ok(about_blank_response(&request.url));
         }
         let document = is_document_fetch(&request);
+        let mut request = request;
+        crate::privacy_rules::filter_request(&mut request);
         let mut egress = match self.choose_egress(&url) {
             Ok(egress) => egress,
             Err(error) => {
@@ -370,6 +384,8 @@ impl RiggingNetwork {
             self.clear_load_failure();
         }
         self.note_committed_load(&url, &used, document);
+        let mut response = response;
+        crate::privacy_rules::filter_response(&request, &mut response);
         if document {
             if let Some(page) = crate::download::offer_document_download(&url, &used, &response) {
                 return Ok(page);
