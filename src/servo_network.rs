@@ -294,6 +294,13 @@ pub fn restore_committed_for_stored(stored: &str) {
     }
 }
 
+/// Show the committed-load report for the document now on screen.
+pub fn show_committed_for_stored(stored: &str) {
+    if let Some(network) = INSTALLED_NETWORK.get() {
+        network.show_committed_for_stored(stored);
+    }
+}
+
 /// Resolve a hovered or typed href with the same path a click would use.
 pub fn resolve_link(base: &str, href: &str) -> Result<crate::ResolvedLink, TransportError> {
     let Some(network) = INSTALLED_NETWORK.get() else {

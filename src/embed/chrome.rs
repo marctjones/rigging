@@ -12,6 +12,13 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+/// One document hosted in the window. Compass draws the tab strip.
+#[derive(Debug, Clone)]
+pub struct ChromeTab {
+    pub title: String,
+    pub active: bool,
+}
+
 /// Snapshot of the running window, passed to the host on each toolbar draw.
 #[derive(Debug, Clone)]
 pub struct ChromeView {
@@ -28,6 +35,8 @@ pub struct ChromeView {
     pub loading: bool,
     /// Named failure of the last document load. Empty when the last document loaded.
     pub load_error: String,
+    /// Documents open in this window, in creation order.
+    pub tabs: Vec<ChromeTab>,
 }
 
 /// Commands the host toolbar can issue. The next fetch uses the new policy.
@@ -39,6 +48,12 @@ pub enum ChromeCommand {
     Reload,
     /// Stop the load in progress. A disabled egress is not used to finish it.
     Stop,
+    /// Open another document in this window.
+    NewTab,
+    /// Close the active document. The last document stays open.
+    CloseTab,
+    /// Show the document at this index.
+    SelectTab(usize),
     SetTcp(bool),
     SetStickyHost(bool),
     /// Turn one egress on or off. Names: file, tor, unix, pipe, tcp, udp, webrtc.
@@ -281,16 +296,41 @@ pub(crate) fn set_current_chrome_url(url: String) {
 }
 
 static CURRENT_LOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(feature = "servo")]
+static PENDING_LOADS: std::sync::LazyLock<Mutex<std::collections::HashSet<servo::WebViewId>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
 
 #[cfg(feature = "servo")]
 pub(crate) fn set_current_loading(loading: bool) {
     CURRENT_LOADING.store(loading, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Mark that a navigation or reload has started, before Servo reports load status.
+/// Remember that this document is waiting for its first load status.
 #[cfg(feature = "servo")]
-pub(crate) fn mark_load_started() {
+pub(crate) fn mark_webview_load_started(id: servo::WebViewId) {
+    PENDING_LOADS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(id);
     set_current_loading(true);
+}
+
+/// Clear the pending-load mark for this document.
+#[cfg(feature = "servo")]
+pub(crate) fn clear_webview_load_pending(id: servo::WebViewId) {
+    PENDING_LOADS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&id);
+}
+
+/// True when this document is still waiting for Servo to report load status.
+#[cfg(feature = "servo")]
+pub(crate) fn webview_load_pending(id: servo::WebViewId) -> bool {
+    PENDING_LOADS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(&id)
 }
 
 /// True while the active document is still loading.
@@ -303,6 +343,27 @@ static CURRENT_CAN_GO_BACK: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static CURRENT_CAN_GO_FORWARD: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static CURRENT_TAB_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+static CURRENT_ACTIVE_TAB: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Record how many documents are open and which one is active.
+#[cfg(feature = "servo")]
+pub(crate) fn set_current_tabs(count: usize, active: usize) {
+    CURRENT_TAB_COUNT.store(count, std::sync::atomic::Ordering::Relaxed);
+    CURRENT_ACTIVE_TAB.store(active, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Documents open in the window.
+#[cfg(feature = "servo")]
+pub fn current_tab_count() -> usize {
+    CURRENT_TAB_COUNT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Index of the document currently shown.
+#[cfg(feature = "servo")]
+pub fn current_active_tab() -> usize {
+    CURRENT_ACTIVE_TAB.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 #[cfg(feature = "servo")]
 pub(crate) fn set_current_history(can_go_back: bool, can_go_forward: bool) {
@@ -416,6 +477,7 @@ mod tests {
             can_go_forward: false,
             loading: false,
             load_error: String::new(),
+            tabs: Vec::new(),
         };
         assert!(view.load_error.is_empty());
         assert!(!view.loading);

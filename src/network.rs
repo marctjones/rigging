@@ -218,6 +218,15 @@ impl RiggingNetwork {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(report);
     }
 
+    /// Show the committed report for `stored`, or clear it when that document has none.
+    pub fn show_committed_for_stored(&self, stored: &str) {
+        let report = self.committed_load_for(stored);
+        *self
+            .committed
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = report;
+    }
+
     /// Stop in-flight fetches. A fetch that started before this call fails.
     pub fn stop_loads(&self) {
         self.load_epoch.fetch_add(1, Ordering::SeqCst);

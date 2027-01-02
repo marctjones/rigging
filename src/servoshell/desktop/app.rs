@@ -170,42 +170,59 @@ impl App {
         let Some(window) = state.windows().values().next().cloned() else {
             return;
         };
-        let Some(webview) = window.active_webview() else {
-            return;
-        };
         for command in commands {
             match command {
-                crate::embed::chrome::ChromeCommand::Navigate(url) => {
-                    if let Some(servo_url) = crate::embed::chrome::servo_url_for_navigation(&url) {
-                        crate::embed::chrome::mark_load_started();
-                        webview.load(servo_url);
-                    }
-                },
-                crate::embed::chrome::ChromeCommand::Back => {
-                    webview.go_back(1);
-                },
-                crate::embed::chrome::ChromeCommand::Forward => {
-                    webview.go_forward(1);
-                },
-                crate::embed::chrome::ChromeCommand::Reload => {
-                    crate::embed::chrome::mark_load_started();
-                    webview.reload();
-                }
-                crate::embed::chrome::ChromeCommand::Stop => {
-                    crate::stop_active_loads();
-                    crate::embed::chrome::set_current_loading(false);
-                    webview.evaluate_javascript("window.stop()", |_| {});
-                },
-                crate::embed::chrome::ChromeCommand::SetTcp(_)
-                | crate::embed::chrome::ChromeCommand::SetStickyHost(_)
-                | crate::embed::chrome::ChromeCommand::SetEgress { .. }
-                | crate::embed::chrome::ChromeCommand::SetProtocol { .. }
-                | crate::embed::chrome::ChromeCommand::SetSecurity { .. } => {
-                    if crate::embed::chrome::apply_policy_command(&command) {
-                        webview.reload();
-                    }
-                },
+                crate::embed::chrome::ChromeCommand::NewTab => window.open_tab(state.clone()),
+                crate::embed::chrome::ChromeCommand::CloseTab => window.close_active_tab(),
+                crate::embed::chrome::ChromeCommand::SelectTab(index) => window.select_tab(index),
                 crate::embed::chrome::ChromeCommand::Quit => window.schedule_close(),
+                other => {
+                    let Some(webview) = window.active_webview() else {
+                        continue;
+                    };
+                    match other {
+                        crate::embed::chrome::ChromeCommand::Navigate(url) => {
+                            if let Some(servo_url) =
+                                crate::embed::chrome::servo_url_for_navigation(&url)
+                            {
+                                crate::embed::chrome::mark_webview_load_started(webview.id());
+                                webview.load(servo_url);
+                            }
+                        },
+                        crate::embed::chrome::ChromeCommand::Back => {
+                            webview.go_back(1);
+                        },
+                        crate::embed::chrome::ChromeCommand::Forward => {
+                            webview.go_forward(1);
+                        },
+                        crate::embed::chrome::ChromeCommand::Reload => {
+                            crate::embed::chrome::mark_webview_load_started(webview.id());
+                            webview.reload();
+                        }
+                        crate::embed::chrome::ChromeCommand::Stop => {
+                            crate::stop_active_loads();
+                            crate::embed::chrome::clear_webview_load_pending(webview.id());
+                            crate::embed::chrome::set_current_loading(false);
+                            webview.evaluate_javascript("window.stop()", |_| {});
+                        },
+                        crate::embed::chrome::ChromeCommand::SetTcp(_)
+                        | crate::embed::chrome::ChromeCommand::SetStickyHost(_)
+                        | crate::embed::chrome::ChromeCommand::SetEgress { .. }
+                        | crate::embed::chrome::ChromeCommand::SetProtocol { .. }
+                        | crate::embed::chrome::ChromeCommand::SetSecurity { .. } => {
+                            if crate::embed::chrome::apply_policy_command(&other) {
+                                for (_, tab) in window.webviews() {
+                                    crate::embed::chrome::mark_webview_load_started(tab.id());
+                                    tab.reload();
+                                }
+                            }
+                        },
+                        crate::embed::chrome::ChromeCommand::NewTab
+                        | crate::embed::chrome::ChromeCommand::CloseTab
+                        | crate::embed::chrome::ChromeCommand::SelectTab(_)
+                        | crate::embed::chrome::ChromeCommand::Quit => {}
+                    }
+                }
             }
         }
         window.platform_window().request_repaint(&window);

@@ -615,24 +615,33 @@ impl WebViewDelegate for RunningAppState {
     }
 
     fn notify_status_text_changed(&self, webview: WebView, status: Option<String>) {
-        crate::embed::chrome::set_hovered_href(status);
-        self.window_for_webview_id(webview.id()).set_needs_update();
+        let window = self.window_for_webview_id(webview.id());
+        if window.is_active_webview(webview.id()) {
+            crate::embed::chrome::set_hovered_href(status);
+        }
+        window.set_needs_update();
     }
 
     fn notify_history_changed(&self, webview: WebView, entries: Vec<ServoUrl>, current: usize) {
-        if let Some(url) = entries.get(current) {
-            crate::restore_committed_for_stored(url.as_str());
-        } else if let Some(url) = webview.url() {
-            crate::restore_committed_for_stored(url.as_str());
+        let window = self.window_for_webview_id(webview.id());
+        if window.is_active_webview(webview.id()) {
+            if let Some(url) = entries.get(current) {
+                crate::restore_committed_for_stored(url.as_str());
+            } else if let Some(url) = webview.url() {
+                crate::restore_committed_for_stored(url.as_str());
+            }
         }
-        self.window_for_webview_id(webview.id()).set_needs_update();
+        window.set_needs_update();
     }
 
     fn notify_page_title_changed(&self, webview: WebView, title: Option<String>) {
-        if let Some(title) = title.or_else(|| webview.page_title()) {
-            crate::embed::chrome::set_current_title(title);
+        let window = self.window_for_webview_id(webview.id());
+        if window.is_active_webview(webview.id()) {
+            if let Some(title) = title.or_else(|| webview.page_title()) {
+                crate::embed::chrome::set_current_title(title);
+            }
         }
-        self.window_for_webview_id(webview.id()).set_needs_update();
+        window.set_needs_update();
     }
 
     fn notify_traversal_complete(&self, _webview: WebView, traversal_id: TraversalId) {
@@ -709,17 +718,23 @@ impl WebViewDelegate for RunningAppState {
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
-        if matches!(status, LoadStatus::Started | LoadStatus::HeadParsed) {
-            crate::embed::chrome::set_current_loading(true);
-        } else if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
-            crate::embed::chrome::set_current_loading(false);
-        }
-        self.window_for_webview_id(webview.id()).set_needs_update();
+        let window = self.window_for_webview_id(webview.id());
         if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
-            if let Some(url) = webview.url() {
-                crate::restore_committed_for_stored(url.as_str());
+            crate::embed::chrome::clear_webview_load_pending(webview.id());
+        }
+        if window.is_active_webview(webview.id()) {
+            if matches!(status, LoadStatus::Started | LoadStatus::HeadParsed) {
+                crate::embed::chrome::set_current_loading(true);
+            } else if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
+                crate::embed::chrome::set_current_loading(false);
+            }
+            if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
+                if let Some(url) = webview.url() {
+                    crate::restore_committed_for_stored(url.as_str());
+                }
             }
         }
+        window.set_needs_update();
 
         if status == LoadStatus::Complete {
             if let Some(sender) = self

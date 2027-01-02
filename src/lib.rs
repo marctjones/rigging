@@ -130,7 +130,8 @@ pub use types::{Transport, TransportChain, TransportError};
 #[cfg(feature = "servo")]
 pub use servo_network::{
     chrome_url_for_stored, committed_load, current_policy, install_servo_network, last_load_failure,
-    resolve_link, restore_committed_for_stored, set_policy, stop_active_loads,
+    resolve_link, restore_committed_for_stored, set_policy, show_committed_for_stored,
+    stop_active_loads,
 };
 
 #[cfg(feature = "unix")]
@@ -139,6 +140,6 @@ pub use unix_connector::UnixConnector;
 // Embedding API re-exports (for convenience)
 pub use embed::{BrowserBuilder, BrowserConfig, BrowserEvent, EmbedError, is_browser_available};
 #[cfg(feature = "servo")]
-pub use embed::{ChromeCommand, ChromeView, HostChrome};
+pub use embed::{ChromeCommand, ChromeTab, ChromeView, HostChrome};
 #[cfg(feature = "servo")]
 pub use egui;

@@ -230,18 +230,40 @@ impl Window {
             .as_ref()
             .map(|webview| webview.can_go_forward())
             .unwrap_or(false);
-        if crate::last_load_failure().is_some() {
+        let load_error = crate::last_load_failure()
+            .filter(|failure| window.webview_ids().len() <= 1 || failure.url == stored)
+            .map(|failure| failure.chrome_line())
+            .unwrap_or_default();
+        if !load_error.is_empty() {
             chrome::set_current_loading(false);
-        } else if webview.as_ref().is_some_and(|webview| {
-            matches!(
+        } else if let Some(webview) = webview.as_ref() {
+            let pending = chrome::webview_load_pending(webview.id());
+            let status_loading = matches!(
                 webview.load_status(),
                 servo::LoadStatus::Started | servo::LoadStatus::HeadParsed
-            )
-        }) {
-            chrome::set_current_loading(true);
+            );
+            chrome::set_current_loading(pending || status_loading);
+        } else {
+            chrome::set_current_loading(false);
         }
         let loading = chrome::current_loading();
         chrome::set_current_history(can_go_back, can_go_forward);
+        let tabs: Vec<_> = window
+            .webviews()
+            .into_iter()
+            .map(|(_, tab)| {
+                let title = tab
+                    .page_title()
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or_else(|| "New tab".into());
+                crate::embed::chrome::ChromeTab {
+                    title,
+                    active: window.is_active_webview(tab.id()),
+                }
+            })
+            .collect();
+        let active_tab = tabs.iter().position(|tab| tab.active).unwrap_or(0);
+        chrome::set_current_tabs(tabs.len().max(1), active_tab);
         ChromeView {
             url: chrome::chrome_url_for_view(&stored),
             hover: chrome::chrome_hover_for_view(&stored),
@@ -254,55 +276,68 @@ impl Window {
             can_go_back,
             can_go_forward,
             loading,
-            load_error: crate::last_load_failure()
-                .map(|failure| failure.chrome_line())
-                .unwrap_or_default(),
+            load_error,
+            tabs,
         }
     }
 
-    fn apply_commands(&self, window: &ServoShellWindow, commands: Vec<ChromeCommand>) {
-        let Some(webview) = window.active_webview() else {
-            if commands
-                .iter()
-                .any(|command| matches!(command, ChromeCommand::Quit))
-            {
-                window.schedule_close();
-            }
-            return;
-        };
+    fn apply_commands(
+        &self,
+        state: &Rc<RunningAppState>,
+        window: &ServoShellWindow,
+        commands: Vec<ChromeCommand>,
+    ) {
         for command in commands {
             match command {
-                ChromeCommand::Navigate(url) => {
-                    if let Some(servo_url) = chrome::servo_url_for_navigation(&url) {
-                        chrome::mark_load_started();
-                        webview.load(servo_url);
-                    }
-                }
-                ChromeCommand::Back => {
-                    webview.go_back(1);
-                }
-                ChromeCommand::Forward => {
-                    webview.go_forward(1);
-                }
-                ChromeCommand::Reload => {
-                    chrome::mark_load_started();
-                    webview.reload();
-                }
-                ChromeCommand::Stop => {
-                    crate::stop_active_loads();
-                    chrome::set_current_loading(false);
-                    webview.evaluate_javascript("window.stop()", |_| {});
-                }
-                ChromeCommand::SetTcp(_)
-                | ChromeCommand::SetStickyHost(_)
-                | ChromeCommand::SetEgress { .. }
-                | ChromeCommand::SetProtocol { .. }
-                | ChromeCommand::SetSecurity { .. } => {
-                    if chrome::apply_policy_command(&command) {
-                        webview.reload();
-                    }
-                }
+                ChromeCommand::NewTab => window.open_tab(state.clone()),
+                ChromeCommand::CloseTab => window.close_active_tab(),
+                ChromeCommand::SelectTab(index) => window.select_tab(index),
                 ChromeCommand::Quit => window.schedule_close(),
+                other => {
+                    let Some(webview) = window.active_webview() else {
+                        continue;
+                    };
+                    match other {
+                        ChromeCommand::Navigate(url) => {
+                            if let Some(servo_url) = chrome::servo_url_for_navigation(&url) {
+                                chrome::mark_webview_load_started(webview.id());
+                                webview.load(servo_url);
+                            }
+                        }
+                        ChromeCommand::Back => {
+                            webview.go_back(1);
+                        }
+                        ChromeCommand::Forward => {
+                            webview.go_forward(1);
+                        }
+                        ChromeCommand::Reload => {
+                            chrome::mark_webview_load_started(webview.id());
+                            webview.reload();
+                        }
+                        ChromeCommand::Stop => {
+                            crate::stop_active_loads();
+                            chrome::clear_webview_load_pending(webview.id());
+                            chrome::set_current_loading(false);
+                            webview.evaluate_javascript("window.stop()", |_| {});
+                        }
+                        ChromeCommand::SetTcp(_)
+                        | ChromeCommand::SetStickyHost(_)
+                        | ChromeCommand::SetEgress { .. }
+                        | ChromeCommand::SetProtocol { .. }
+                        | ChromeCommand::SetSecurity { .. } => {
+                            if chrome::apply_policy_command(&other) {
+                                for (_, tab) in window.webviews() {
+                                    chrome::mark_webview_load_started(tab.id());
+                                    tab.reload();
+                                }
+                            }
+                        }
+                        ChromeCommand::NewTab
+                        | ChromeCommand::CloseTab
+                        | ChromeCommand::SelectTab(_)
+                        | ChromeCommand::Quit => {}
+                    }
+                }
             }
         }
     }
@@ -335,10 +370,14 @@ impl Window {
             .unwrap_or((0.0, 0.0))
     }
 
-    pub(crate) fn apply_pending_host_commands(&self, window: &ServoShellWindow) {
+    pub(crate) fn apply_pending_host_commands(
+        &self,
+        state: &Rc<RunningAppState>,
+        window: &ServoShellWindow,
+    ) {
         let pending = chrome::take_commands();
         if !pending.is_empty() {
-            self.apply_commands(window, pending);
+            self.apply_commands(state, window, pending);
             self.winit_window.request_redraw();
         }
     }
@@ -602,7 +641,7 @@ impl PlatformWindow for Window {
     // Override trait's empty default implementation
     fn handle_winit_window_event(
         &self,
-        _state: Rc<RunningAppState>,
+        state: Rc<RunningAppState>,
         window: &ServoShellWindow,
         event: WindowEvent,
     ) {
@@ -650,7 +689,7 @@ impl PlatformWindow for Window {
                 }
                 let pending = chrome::take_commands();
                 if !pending.is_empty() {
-                    self.apply_commands(window, pending);
+                    self.apply_commands(&state, window, pending);
                 }
                 if let Some(gui) = &self.host_gui {
                     let view = self.chrome_view(window);
@@ -664,7 +703,7 @@ impl PlatformWindow for Window {
                             });
                         },
                     );
-                    self.apply_commands(window, commands);
+                    self.apply_commands(&state, window, commands);
                 } else {
                     window.repaint_webviews();
                     self.blit_webview_to_window();

@@ -217,6 +217,76 @@ impl ServoShellWindow {
         self.set_needs_update();
     }
 
+    /// Open another top-level document and make it the active tab.
+    pub(crate) fn open_tab(&self, state: Rc<RunningAppState>) {
+        let Ok(url) = ServoUrl::parse("about:blank") else {
+            return;
+        };
+        let _ = self.create_and_activate_toplevel_webview(
+            state,
+            url,
+            servo::RequestTransport::Tcp,
+            None,
+        );
+        self.sync_chrome_to_active();
+        self.set_needs_repaint();
+    }
+
+    /// Show the tab at `index` in creation order.
+    pub(crate) fn select_tab(&self, index: usize) {
+        let Some(id) = self.webview_ids().get(index).copied() else {
+            return;
+        };
+        self.activate_webview(id);
+        self.sync_chrome_to_active();
+        self.set_needs_repaint();
+    }
+
+    /// Close the active tab. The last remaining document stays open.
+    pub(crate) fn close_active_tab(&self) {
+        if self.webview_ids().len() <= 1 {
+            return;
+        }
+        let Some(id) = self.active_webview().map(|webview| webview.id()) else {
+            return;
+        };
+        crate::embed::chrome::clear_webview_load_pending(id);
+        self.close_webview(id);
+        if let Some(active) = self.active_webview() {
+            self.activate_webview(active.id());
+        }
+        self.sync_chrome_to_active();
+        self.set_needs_repaint();
+    }
+
+    /// Point chrome, history, and the committed egress at the active document.
+    pub(crate) fn sync_chrome_to_active(&self) {
+        crate::embed::chrome::set_hovered_href(None);
+        let Some(webview) = self.active_webview() else {
+            crate::embed::chrome::set_current_loading(false);
+            return;
+        };
+        if let Some(url) = webview.url() {
+            crate::show_committed_for_stored(url.as_str());
+        }
+        if let Some(title) = webview.page_title().filter(|title| !title.is_empty()) {
+            crate::embed::chrome::set_current_title(title);
+        }
+        let loading = crate::embed::chrome::webview_load_pending(webview.id())
+            || matches!(
+                webview.load_status(),
+                servo::LoadStatus::Started | servo::LoadStatus::HeadParsed
+            );
+        crate::embed::chrome::set_current_loading(loading);
+        crate::embed::chrome::set_current_history(webview.can_go_back(), webview.can_go_forward());
+    }
+
+    /// True when `id` is the document currently shown.
+    pub(crate) fn is_active_webview(&self, id: WebViewId) -> bool {
+        self.active_webview()
+            .is_some_and(|webview| webview.id() == id)
+    }
+
     #[cfg_attr(any(target_os = "android", target_env = "ohos"), expect(dead_code))]
     pub(crate) fn activate_webview_by_index(&self, index_to_activate: usize) {
         self.webview_collection
