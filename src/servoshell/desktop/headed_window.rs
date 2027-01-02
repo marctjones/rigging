@@ -277,7 +277,7 @@ impl Window {
                     if chrome::apply_policy_command(&command) {
                         webview.reload();
                     }
-                },
+                }
                 ChromeCommand::Quit => window.schedule_close(),
             }
         }
@@ -291,9 +291,24 @@ impl Window {
         self.window_rendering_context.clone()
     }
 
-    fn pointer_over_toolbar(&self, position: PhysicalPosition<f64>) -> bool {
-        let toolbar_px = self.toolbar_height() * self.hidpi_scale_factor().get();
-        toolbar_px > 0.0 && (position.y as f32) < toolbar_px
+    fn pointer_over_chrome(&self, position: PhysicalPosition<f64>) -> bool {
+        let Some(gui) = &self.host_gui else {
+            return false;
+        };
+        let scale = self.hidpi_scale_factor().get();
+        let x = position.x as f32 / scale;
+        let y = position.y as f32 / scale;
+        !gui.borrow().page_rect().contains(x, y)
+    }
+
+    fn page_origin(&self) -> (f32, f32) {
+        self.host_gui
+            .as_ref()
+            .map(|gui| {
+                let rect = gui.borrow().page_rect();
+                (rect.min_x, rect.min_y)
+            })
+            .unwrap_or((0.0, 0.0))
     }
 
     pub(crate) fn apply_pending_host_commands(&self, window: &ServoShellWindow) {
@@ -355,9 +370,17 @@ impl Window {
 impl PlatformWindow for Window {
     fn screen_geometry(&self) -> ScreenGeometry {
         let hidpi_factor = self.hidpi_scale_factor();
-        let toolbar_size = Size2D::new(0.0, self.toolbar_height());
         let screen_size = self.screen_size.to_f32() * hidpi_factor;
-        let available_screen_size = screen_size - toolbar_size;
+        let available_screen_size = if let Some(gui) = &self.host_gui {
+            let rect = gui.borrow().page_rect();
+            Size2D::new(
+                ((rect.max_x - rect.min_x) * hidpi_factor.get()).max(1.0),
+                ((rect.max_y - rect.min_y) * hidpi_factor.get()).max(1.0),
+            )
+        } else {
+            let toolbar_size = Size2D::new(0.0, self.toolbar_height());
+            screen_size - toolbar_size
+        };
 
         let window_rect = DeviceIntRect::from_origin_and_size(
             winit_position_to_euclid_point(self.winit_window.outer_position().unwrap_or_default()),
@@ -572,12 +595,19 @@ impl PlatformWindow for Window {
                 info!("Window resized to {:?}", new_size);
                 self.inner_size.set(new_size);
                 self.window_rendering_context.resize(new_size);
-                let toolbar_px =
-                    (self.toolbar_height() * self.hidpi_scale_factor().get()).round() as u32;
-                self.rendering_context.resize(PhysicalSize::new(
-                    new_size.width.max(1),
-                    new_size.height.saturating_sub(toolbar_px).max(1),
-                ));
+                if chrome::host_draws_window_frame() {
+                    self.rendering_context.resize(PhysicalSize::new(
+                        new_size.width.max(1),
+                        new_size.height.max(1),
+                    ));
+                } else {
+                    let toolbar_px =
+                        (self.toolbar_height() * self.hidpi_scale_factor().get()).round() as u32;
+                    self.rendering_context.resize(PhysicalSize::new(
+                        new_size.width.max(1),
+                        new_size.height.saturating_sub(toolbar_px).max(1),
+                    ));
+                }
             }
             WindowEvent::CloseRequested => {
                 eprintln!("[CLOSE_REQUESTED] ========== User clicked close button ==========");
@@ -631,7 +661,7 @@ impl PlatformWindow for Window {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.last_mouse_position.set(Some(position));
-                if self.pointer_over_toolbar(position) || self.dialog_captures_input(window) {
+                if self.pointer_over_chrome(position) || self.dialog_captures_input(window) {
                     return;
                 }
                 if let Some(webview) = window.active_webview() {
@@ -640,7 +670,10 @@ impl PlatformWindow for Window {
                         position.y as i32,
                     ))
                     .to_f32();
-                    point.y -= self.toolbar_height() * self.hidpi_scale_factor().get();
+                    let scale = self.hidpi_scale_factor().get();
+                    let (origin_x, origin_y) = self.page_origin();
+                    point.x -= origin_x * scale;
+                    point.y -= origin_y * scale;
                     self.webview_relative_mouse_point.set(point);
                     webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(
                         point.into(),
@@ -658,11 +691,11 @@ impl PlatformWindow for Window {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                let over_toolbar = self
+                let over_chrome = self
                     .last_mouse_position
                     .get()
-                    .is_some_and(|position| self.pointer_over_toolbar(position));
-                if over_toolbar || self.dialog_captures_input(window) {
+                    .is_some_and(|position| self.pointer_over_chrome(position));
+                if over_chrome || self.dialog_captures_input(window) {
                     return;
                 }
                 if let Some(webview) = window.active_webview() {
@@ -686,11 +719,11 @@ impl PlatformWindow for Window {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let over_toolbar = self
+                let over_chrome = self
                     .last_mouse_position
                     .get()
-                    .is_some_and(|position| self.pointer_over_toolbar(position));
-                if over_toolbar || self.dialog_captures_input(window) {
+                    .is_some_and(|position| self.pointer_over_chrome(position));
+                if over_chrome || self.dialog_captures_input(window) {
                     return;
                 }
                 if let Some(webview) = window.active_webview() {
@@ -719,7 +752,11 @@ impl PlatformWindow for Window {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                let modifiers = self.modifiers_state.get();
+                let app_shortcut = chrome::host_chrome_installed()
+                    && (modifiers.control_key() || modifiers.super_key() || modifiers.alt_key());
                 if self.dialog_captures_input(window)
+                    || app_shortcut
                     || self
                         .host_gui
                         .as_ref()

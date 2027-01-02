@@ -334,8 +334,8 @@ fn host_modal(ctx: &egui::Context, id: &str) -> egui::Modal {
     let frame = egui::Frame::popup(&style)
         .fill(style.visuals.window_fill)
         .stroke(style.visuals.window_stroke)
-        .corner_radius(10)
-        .inner_margin(16.0);
+        .corner_radius(8)
+        .inner_margin(14.0);
     egui::Modal::new(egui::Id::new(id.to_owned()))
         .backdrop_color(egui::Color32::from_black_alpha(88))
         .frame(frame)

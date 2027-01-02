@@ -4,9 +4,9 @@
 
 //! Host chrome for a headed window.
 //!
-//! Rigging draws the page. The host draws the toolbar and names the commands.
-//! Compass uses this for the URL bar, back, reload, and policy switches.
-//! Harbor leaves chrome unset and keeps the chromeless window.
+//! Rigging draws the page. The host draws chrome and names the commands.
+//! Compass can draw a full window frame around the page. Harbor leaves chrome
+//! unset and keeps the chromeless window.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -105,6 +105,18 @@ pub trait HostChrome {
 
     /// Draw the toolbar and return commands for this frame.
     fn draw(&mut self, ui: &mut egui::Ui, view: &ChromeView) -> Vec<ChromeCommand>;
+
+    /// When true, the host draws the full window frame around the page.
+    /// Harbor leaves chrome unset, so this stays unused there.
+    fn draws_window_frame(&self) -> bool {
+        false
+    }
+
+    /// Draw command bar, toolbar, inspector, and status. Remaining rect is the page.
+    fn draw_frame(&mut self, ui: &mut egui::Ui, view: &ChromeView) -> Vec<ChromeCommand> {
+        let _ = (ui, view);
+        Vec::new()
+    }
 }
 
 thread_local! {
@@ -167,11 +179,28 @@ pub(crate) fn host_toolbar_height() -> f32 {
     })
 }
 
+pub(crate) fn host_draws_window_frame() -> bool {
+    HOST_CHROME.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|chrome| chrome.draws_window_frame())
+    })
+}
+
 pub(crate) fn draw_host_chrome(ui: &mut egui::Ui, view: &ChromeView) -> Vec<ChromeCommand> {
     HOST_CHROME.with(|slot| {
         slot.borrow_mut()
             .as_mut()
             .map(|chrome| chrome.draw(ui, view))
+            .unwrap_or_default()
+    })
+}
+
+pub(crate) fn draw_host_frame(ui: &mut egui::Ui, view: &ChromeView) -> Vec<ChromeCommand> {
+    HOST_CHROME.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .map(|chrome| chrome.draw_frame(ui, view))
             .unwrap_or_default()
     })
 }
@@ -314,6 +343,19 @@ mod tests {
         assert_eq!(chrome_hover_for_view("https://example.com/"), "");
         assert_eq!(current_hover_chrome(), "");
         assert_eq!(current_hover_egress(), "");
+    }
+
+    #[test]
+    fn default_chrome_keeps_the_toolbar_path() {
+        struct Bar;
+        impl HostChrome for Bar {
+            fn draw(&mut self, _ui: &mut egui::Ui, _view: &ChromeView) -> Vec<ChromeCommand> {
+                Vec::new()
+            }
+        }
+        let bar = Bar;
+        assert!(!bar.draws_window_frame());
+        assert_eq!(bar.toolbar_height(), 48.0);
     }
 
     #[test]

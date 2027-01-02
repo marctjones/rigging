@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Host toolbar composited above the Servo page.
+//! Host chrome composited around the Servo page.
 
 use std::rc::Rc;
 
@@ -16,10 +16,35 @@ use winit::window::Window;
 use super::theme::{self, Appearance};
 use crate::embed::chrome::{self, ChromeCommand, ChromeView};
 
+/// Page rectangle in logical pixels, used to keep pointer events off chrome.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PageRect {
+    pub min_x: f32,
+    pub min_y: f32,
+    pub max_x: f32,
+    pub max_y: f32,
+}
+
+impl PageRect {
+    fn from_egui(rect: egui::Rect) -> Self {
+        Self {
+            min_x: rect.min.x,
+            min_y: rect.min.y,
+            max_x: rect.max.x,
+            max_y: rect.max.y,
+        }
+    }
+
+    pub(crate) fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.min_x && y >= self.min_y && x < self.max_x && y < self.max_y
+    }
+}
+
 pub(crate) struct HostGui {
     context: EguiGlow,
     rendering_context: Rc<OffscreenRenderingContext>,
     toolbar_height: f32,
+    page_rect: PageRect,
     appearance: Appearance,
 }
 
@@ -49,12 +74,22 @@ impl HostGui {
             context,
             rendering_context,
             toolbar_height: chrome::host_toolbar_height(),
+            page_rect: PageRect {
+                min_x: 0.0,
+                min_y: chrome::host_toolbar_height(),
+                max_x: f32::MAX,
+                max_y: f32::MAX,
+            },
             appearance,
         }
     }
 
     pub(crate) fn toolbar_height(&self) -> f32 {
         self.toolbar_height
+    }
+
+    pub(crate) fn page_rect(&self) -> PageRect {
+        self.page_rect
     }
 
     pub(crate) fn on_window_event(
@@ -90,17 +125,26 @@ impl HostGui {
         let mut commands = Vec::new();
         let rendering_context = self.rendering_context.clone();
         let toolbar_height = &mut self.toolbar_height;
+        let page_rect = &mut self.page_rect;
         self.context.run(winit_window, |ctx| {
             theme::apply(ctx, appearance);
-            let frame = theme::toolbar_frame(ctx);
-            let outer = egui::Panel::top("host-toolbar")
-                .frame(frame)
-                .show_inside(ctx, |ui| {
-                    commands = chrome::draw_host_chrome(ui, view);
-                });
-            *toolbar_height = outer.response.rect.max.y;
+            if chrome::host_draws_window_frame() {
+                commands = chrome::draw_host_frame(ctx, view);
+            } else {
+                let frame = theme::toolbar_frame(ctx);
+                let outer = egui::Panel::top("host-toolbar")
+                    .frame(frame)
+                    .show_inside(ctx, |ui| {
+                        commands = chrome::draw_host_chrome(ui, view);
+                    });
+                *toolbar_height = outer.response.rect.max.y;
+            }
 
             let webview_rect = ctx.available_rect_before_wrap();
+            *page_rect = PageRect::from_egui(webview_rect);
+            if chrome::host_draws_window_frame() {
+                *toolbar_height = webview_rect.min.y;
+            }
             paint_dialogs(ctx, webview_rect);
             if !view.load_error.is_empty() {
                 egui::Area::new(egui::Id::new("load-error"))

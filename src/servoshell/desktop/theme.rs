@@ -238,7 +238,10 @@ fn host_style(appearance: Appearance) -> Style {
     style.spacing.icon_spacing = 6.0;
     style.visuals = host_visuals(appearance);
     style.text_styles = [
-        (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
+        (
+            TextStyle::Small,
+            FontId::new(12.0, FontFamily::Proportional),
+        ),
         (TextStyle::Body, FontId::new(13.5, FontFamily::Proportional)),
         (
             TextStyle::Button,
@@ -361,8 +364,8 @@ pub(crate) fn dialog_frame(ui: &egui::Ui) -> egui::Frame {
     egui::Frame::popup(ui.style())
         .fill(ui.visuals().window_fill)
         .stroke(ui.visuals().window_stroke)
-        .corner_radius(10)
-        .inner_margin(16.0)
+        .corner_radius(8)
+        .inner_margin(14.0)
         .shadow(egui::Shadow {
             offset: [0, 8],
             blur: 24,
