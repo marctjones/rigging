@@ -105,6 +105,7 @@ pub mod tor_connector;
 mod servo_network;
 
 pub mod composed;
+pub mod download;
 
 // Embedding API module
 pub mod embed;
@@ -119,6 +120,7 @@ pub use network::{
     RiggingNetwork,
 };
 pub use tls::{current_tls_trust, set_tls_trust, TlsTrust};
+pub use download::{clear_pending_download, pending_download, PendingDownload};
 pub use policy::{select_egress, select_egress_with_sticky, Policy, StickyHosts};
 pub use rigging_contract::{
     DataRequest, DataResponse, DirectoryEntry, DirectoryListing, FileBody, NetError, Network,

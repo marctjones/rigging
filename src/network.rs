@@ -370,6 +370,11 @@ impl RiggingNetwork {
             self.clear_load_failure();
         }
         self.note_committed_load(&url, &used, document);
+        if document {
+            if let Some(page) = crate::download::offer_document_download(&url, &used, &response) {
+                return Ok(page);
+            }
+        }
         Ok(response)
     }
 
@@ -464,6 +469,9 @@ impl RiggingNetwork {
         }
         self.clear_load_failure();
         self.note_committed_load(&parsed, &egress, true);
+        if let Some(page) = crate::download::offer_document_download(&parsed, &egress, &response) {
+            return Ok(page);
+        }
         Ok(response)
     }
 
