@@ -41,7 +41,7 @@ pub fn document_is_download(headers: &[(String, Vec<u8>)]) -> bool {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    essence.is_empty() || !engine_renders(&essence)
+    !essence.is_empty() && !engine_renders(&essence)
 }
 
 /// Suggested save name from Content-Disposition, then the URL path.

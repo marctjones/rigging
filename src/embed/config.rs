@@ -93,6 +93,14 @@ pub struct BrowserConfig {
     /// Unset leaves that state in memory only.
     #[cfg(feature = "servo")]
     pub config_dir: Option<PathBuf>,
+
+    /// Apply fingerprint resistance on live page loads.
+    #[cfg(feature = "servo")]
+    pub fingerprint_resistance: bool,
+
+    /// Drop third-party cookies on live page loads.
+    #[cfg(feature = "servo")]
+    pub block_third_party_cookies: bool,
 }
 
 impl Default for BrowserConfig {
@@ -127,6 +135,10 @@ impl Default for BrowserConfig {
             ignore_certificate_errors: false,
             #[cfg(feature = "servo")]
             config_dir: None,
+            #[cfg(feature = "servo")]
+            fingerprint_resistance: false,
+            #[cfg(feature = "servo")]
+            block_third_party_cookies: false,
         }
     }
 }
@@ -274,6 +286,20 @@ impl BrowserConfig {
     #[cfg(feature = "servo")]
     pub fn with_config_dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.config_dir = Some(path.into());
+        self
+    }
+
+    /// Apply fingerprint resistance on live loads.
+    #[cfg(feature = "servo")]
+    pub fn with_fingerprint_resistance(mut self, enabled: bool) -> Self {
+        self.fingerprint_resistance = enabled;
+        self
+    }
+
+    /// Drop third-party cookies on live loads.
+    #[cfg(feature = "servo")]
+    pub fn with_block_third_party_cookies(mut self, enabled: bool) -> Self {
+        self.block_third_party_cookies = enabled;
         self
     }
 }

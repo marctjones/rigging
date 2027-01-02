@@ -66,6 +66,10 @@ pub fn run_browser(
         ignore_certificate_errors: config.ignore_certificate_errors,
         certificate_path: config.certificate_path.clone(),
     });
+    crate::set_privacy_rules(
+        config.fingerprint_resistance,
+        config.block_third_party_cookies,
+    );
 
     // Create Servo opts. A config dir is what makes cookies survive a relaunch.
     let mut opts = Opts::default();
@@ -73,7 +77,10 @@ pub fn run_browser(
         let _ = std::fs::create_dir_all(&config_dir);
         opts.config_dir = Some(config_dir);
     }
-    let preferences = Preferences::default();
+    let mut preferences = Preferences::default();
+    if let Some(user_agent) = config.user_agent.clone() {
+        preferences.user_agent = user_agent;
+    }
 
     // Emit window created
     if let Some(ref cb) = event_callback {

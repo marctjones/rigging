@@ -6,16 +6,16 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use euclid::Scale;
-use log::{info, debug, trace};
+use log::{debug, info, trace};
 use servo::GenericSender;
-use servo::{DeviceIndependentIntRect, DeviceIndependentPixel};
-use servo::{DeviceIntPoint, DeviceIntSize, DevicePixel};
+use servo::ServoUrl;
 use servo::{
     AuthenticationRequest, Cursor, EmbedderControl, EmbedderControlId, InputEventId,
     InputEventResult, MediaSessionEvent, PermissionRequest, RenderingContext, ScreenGeometry,
     WebView, WebViewBuilder, WebViewId,
 };
-use servo::ServoUrl;
+use servo::{DeviceIndependentIntRect, DeviceIndependentPixel};
+use servo::{DeviceIntPoint, DeviceIntSize, DevicePixel};
 
 use crate::servoshell::running_app_state::{RunningAppState, WebViewCollection};
 
@@ -101,12 +101,16 @@ impl ServoShellWindow {
     ) -> WebView {
         eprintln!("[WINDOW] Building webview for URL: {}", url);
         debug!("   Building webview...");
-        let webview = WebViewBuilder::new(state.servo(), self.platform_window.rendering_context())
-            .url(url.clone())
-            .transport(transport, unix_socket_path)
-            .hidpi_scale_factor(self.platform_window.hidpi_scale_factor())
-            .delegate(state.clone())
-            .build();
+        let mut builder =
+            WebViewBuilder::new(state.servo(), self.platform_window.rendering_context())
+                .url(url.clone())
+                .transport(transport, unix_socket_path)
+                .hidpi_scale_factor(self.platform_window.hidpi_scale_factor())
+                .delegate(state.clone());
+        if let Some(manager) = state.user_content_manager.clone() {
+            builder = builder.user_content_manager(manager);
+        }
+        let webview = builder.build();
 
         eprintln!("[WINDOW] WebView built");
         eprintln!("[WINDOW] Setting theme and adding to collection...");
@@ -306,8 +310,9 @@ impl ServoShellWindow {
     }
 
     pub(crate) fn update_and_request_repaint_if_necessary(&self, state: &RunningAppState) {
-        let updated_user_interface = self.needs_update.take() &&
-            self.platform_window
+        let updated_user_interface = self.needs_update.take()
+            && self
+                .platform_window
                 .update_user_interface_state(state, self);
 
         // Delegate handlers may have asked us to present or update compositor contents.
@@ -316,7 +321,11 @@ impl ServoShellWindow {
 
         // ALWAYS request repaints for continuous rendering
         // TODO: Optimize this to only repaint when Servo has new content
-        trace!("🎨 Requesting repaint (UI updated: {}, needs repaint: {})", updated_user_interface, needs_repaint);
+        trace!(
+            "🎨 Requesting repaint (UI updated: {}, needs repaint: {})",
+            updated_user_interface,
+            needs_repaint
+        );
         self.platform_window.request_repaint(self);
     }
 
@@ -449,7 +458,7 @@ pub(crate) trait PlatformWindow {
     /// Request a new outer size for the window, including external decorations.
     /// This should be the same as `window.outerWidth` and `window.outerHeight``
     fn request_resize(&self, webview: &WebView, outer_size: DeviceIntSize)
-    -> Option<DeviceIntSize>;
+        -> Option<DeviceIntSize>;
     fn set_position(&self, _point: DeviceIntPoint) {}
     fn set_fullscreen(&self, _state: bool) {}
     fn set_cursor(&self, _cursor: Cursor) {}
