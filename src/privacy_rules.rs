@@ -80,8 +80,10 @@ fn header_value<'a>(request: &'a DataRequest, name: &str) -> Option<&'a str> {
 }
 
 fn host_of(url: &str) -> Option<String> {
-    let parsed = url::Url::parse(url).ok()?;
-    parsed.host_str().map(|host| host.to_ascii_lowercase())
+    crate::ParsedUrl::parse(url)
+        .ok()?
+        .host
+        .map(|host| host.to_ascii_lowercase())
 }
 
 /// True when this request is third-party to the page that started it.
@@ -170,6 +172,30 @@ mod tests {
         let request = request_with(
             "https://example.com/app.js",
             vec![("sec-fetch-site", "same-origin")],
+        );
+        assert!(!is_third_party(&request));
+    }
+
+    #[test]
+    fn unix_referer_from_another_host_is_third_party() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let request = request_with(
+            "http::unix//other.example/tmp/third.sock/pixel",
+            vec![("referer", "http::unix//page.example/tmp/first.sock/")],
+        );
+        assert!(is_third_party(&request));
+    }
+
+    #[test]
+    fn unix_referer_from_the_same_host_is_first_party() {
+        let _guard = TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let request = request_with(
+            "http::unix//page.example/tmp/first.sock/show",
+            vec![("referer", "http::unix//page.example/tmp/first.sock/")],
         );
         assert!(!is_third_party(&request));
     }
