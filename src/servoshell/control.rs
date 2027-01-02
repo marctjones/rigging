@@ -74,7 +74,7 @@ fn handle_client(stream: UnixStream) {
                 .unwrap_or_default();
             let _ = writeln!(
                 writer,
-                "tcp={} tor={} udp={} sticky={} fetches_tcp={} fetches_tor={} egress={} chrome={} stored={} view={} hover={} hover_egress={} title={} load_error={}",
+                "tcp={} tor={} udp={} sticky={} fetches_tcp={} fetches_tor={} egress={} chrome={} stored={} view={} hover={} hover_egress={} title={} load_error={} file={} unix={} pipe={} webrtc={} http={} https={} ws={} wss={} https_security={} wss_security={}",
                 policy.tcp as u8,
                 policy.tor as u8,
                 policy.udp as u8,
@@ -88,7 +88,17 @@ fn handle_client(stream: UnixStream) {
                 hover,
                 hover_egress,
                 title.replace(' ', "_"),
-                load_error
+                load_error,
+                policy.file as u8,
+                policy.unix as u8,
+                policy.pipe as u8,
+                policy.webrtc as u8,
+                policy.http as u8,
+                policy.https as u8,
+                policy.ws as u8,
+                policy.wss as u8,
+                policy.https_security as u8,
+                policy.wss_security as u8,
             );
             continue;
         }
@@ -139,8 +149,42 @@ fn parse_command(line: &str) -> Option<ChromeCommand> {
         "sticky on" => Some(ChromeCommand::SetStickyHost(true)),
         "sticky off" => Some(ChromeCommand::SetStickyHost(false)),
         "quit" => Some(ChromeCommand::Quit),
-        _ => None,
+        other => parse_switch(other),
     }
+}
+
+fn parse_switch(line: &str) -> Option<ChromeCommand> {
+    let (name, state) = line.rsplit_once(' ')?;
+    let on = match state {
+        "on" => true,
+        "off" => false,
+        _ => return None,
+    };
+    if let Some(protocol) = name.strip_suffix(" security") {
+        if matches!(protocol, "https" | "wss") {
+            return Some(ChromeCommand::SetSecurity {
+                name: protocol.to_string(),
+                on,
+            });
+        }
+        return None;
+    }
+    if matches!(name, "http" | "https" | "ws" | "wss") {
+        return Some(ChromeCommand::SetProtocol {
+            name: name.to_string(),
+            on,
+        });
+    }
+    if matches!(
+        name,
+        "file" | "tor" | "unix" | "pipe" | "tcp" | "udp" | "webrtc"
+    ) {
+        return Some(ChromeCommand::SetEgress {
+            name: name.to_string(),
+            on,
+        });
+    }
+    None
 }
 
 #[cfg(all(test, feature = "servo"))]
@@ -155,5 +199,25 @@ mod tests {
             Some(ChromeCommand::Forward)
         ));
         assert!(matches!(parse_command("back"), Some(ChromeCommand::Back)));
+    }
+
+    #[test]
+    fn parses_egress_protocol_and_security_switches() {
+        assert!(matches!(
+            parse_command("tor off"),
+            Some(ChromeCommand::SetEgress { name, on }) if name == "tor" && !on
+        ));
+        assert!(matches!(
+            parse_command("https off"),
+            Some(ChromeCommand::SetProtocol { name, on }) if name == "https" && !on
+        ));
+        assert!(matches!(
+            parse_command("https security off"),
+            Some(ChromeCommand::SetSecurity { name, on }) if name == "https" && !on
+        ));
+        assert!(matches!(
+            parse_command("tcp off"),
+            Some(ChromeCommand::SetTcp(false))
+        ));
     }
 }

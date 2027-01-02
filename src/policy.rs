@@ -24,6 +24,18 @@ pub struct Policy {
     /// When true, a host stays on the egress first used for that host.
     pub sticky_host: bool,
     pub block_hosts: Vec<String>,
+    /// Inner `http` loads. Off refuses `http://` and does not rewrite the scheme.
+    pub http: bool,
+    /// Inner `https` loads. Off refuses `https://` and does not send them as `http`.
+    pub https: bool,
+    /// Inner `ws` loads. Off refuses `ws://`.
+    pub ws: bool,
+    /// Inner `wss` loads. Off refuses `wss://` and does not send them as `ws`.
+    pub wss: bool,
+    /// HTTPS secure session. On by default. Off is an explicit skip of certificate checks.
+    pub https_security: bool,
+    /// WSS secure session. On by default. Off is an explicit skip of certificate checks.
+    pub wss_security: bool,
 }
 
 /// First-used egress for each host. Sticky host reads this after the default map.
@@ -77,6 +89,12 @@ impl Policy {
             onion_to_tor: true,
             sticky_host: true,
             block_hosts: Vec::new(),
+            http: true,
+            https: true,
+            ws: true,
+            wss: true,
+            https_security: true,
+            wss_security: true,
         }
     }
 
@@ -98,6 +116,12 @@ impl Policy {
             onion_to_tor: false,
             sticky_host: false,
             block_hosts: Vec::new(),
+            http: true,
+            https: true,
+            ws: true,
+            wss: true,
+            https_security: true,
+            wss_security: true,
         }
     }
 
@@ -126,6 +150,12 @@ impl Policy {
             // Harbor and other restricted lists leave sticky host off.
             sticky_host: false,
             block_hosts: Vec::new(),
+            http: true,
+            https: true,
+            ws: true,
+            wss: true,
+            https_security: true,
+            wss_security: true,
         }
     }
 
@@ -138,7 +168,65 @@ impl Policy {
             "pipe" => self.pipe,
             "file" => self.file,
             "udp" | "quic" | "http3" => self.udp,
+            "webrtc" => self.webrtc,
             _ => false,
+        }
+    }
+
+    /// True when the inner protocol for `scheme` is on.
+    pub fn protocol_on(&self, scheme: &str) -> bool {
+        match scheme {
+            "http" => self.http,
+            "https" => self.https,
+            "ws" => self.ws,
+            "wss" => self.wss,
+            "file" => self.file,
+            _ => true,
+        }
+    }
+
+    /// True when the secure session for `scheme` still checks certificates.
+    /// HTTP/3 HTTPS uses the HTTPS security switch.
+    pub fn security_on(&self, scheme: &str) -> bool {
+        match scheme {
+            "https" => self.https_security,
+            "wss" => self.wss_security,
+            _ => true,
+        }
+    }
+
+    /// Turn one egress on or off. Unknown names are ignored.
+    pub fn set_egress(&mut self, name: &str, on: bool) {
+        match name {
+            "file" => self.file = on,
+            "tor" => self.tor = on,
+            "unix" => self.unix = on,
+            "pipe" => self.pipe = on,
+            "tcp" => self.tcp = on,
+            "udp" => self.udp = on,
+            "webrtc" => self.webrtc = on,
+            _ => {}
+        }
+    }
+
+    /// Turn one inner protocol on or off. File uses the file egress switch.
+    pub fn set_protocol(&mut self, name: &str, on: bool) {
+        match name {
+            "http" => self.http = on,
+            "https" => self.https = on,
+            "ws" => self.ws = on,
+            "wss" => self.wss = on,
+            "file" => self.file = on,
+            _ => {}
+        }
+    }
+
+    /// Turn the HTTPS or WSS secure session on or off.
+    pub fn set_security(&mut self, name: &str, on: bool) {
+        match name {
+            "https" => self.https_security = on,
+            "wss" => self.wss_security = on,
+            _ => {}
         }
     }
 }
@@ -164,7 +252,7 @@ pub fn select_egress_with_sticky(
     }
 
     if url.scheme == "file" {
-        if !policy.file {
+        if !policy.protocol_on("file") {
             return Err(TransportError::ConnectionFailed(
                 "file is not loaded".into(),
             ));
@@ -174,6 +262,13 @@ pub fn select_egress_with_sticky(
 
     if !matches!(url.scheme.as_str(), "http" | "https" | "ws" | "wss") {
         return Err(TransportError::NotAvailable(url.scheme.clone()));
+    }
+
+    if !policy.protocol_on(&url.scheme) {
+        return Err(TransportError::ConnectionFailed(format!(
+            "{} is off",
+            url.scheme
+        )));
     }
 
     let mut candidate = match &url.egress {
@@ -462,6 +557,61 @@ mod tests {
         assert_eq!(
             select_egress(&parse("https://example.com/"), &policy).unwrap(),
             "tcp"
+        );
+    }
+
+    #[test]
+    fn compass_defaults_keep_protocols_and_security_on() {
+        let policy = Policy::compass();
+        assert!(policy.http);
+        assert!(policy.https);
+        assert!(policy.ws);
+        assert!(policy.wss);
+        assert!(policy.https_security);
+        assert!(policy.wss_security);
+        assert!(Policy::harbor().https_security);
+        assert!(Policy::from_allowed_transports(None).https);
+    }
+
+    #[test]
+    fn https_off_refuses_https_and_leaves_http_on() {
+        let mut policy = Policy::compass();
+        policy.https = false;
+        let error = select_egress(&parse("https://example.com/"), &policy).unwrap_err();
+        assert!(error.to_string().contains("https is off"), "{error}");
+        assert_eq!(
+            select_egress(&parse("http://example.com/"), &policy).unwrap(),
+            "tor"
+        );
+        assert_eq!(
+            parse("https://example.com/").scheme,
+            "https",
+            "turning https off does not rewrite the URL to http"
+        );
+    }
+
+    #[test]
+    fn tor_off_with_tcp_off_refuses_ordinary_https() {
+        let mut policy = Policy::compass();
+        policy.tor = false;
+        assert!(!policy.tcp);
+        assert!(select_egress(&parse("https://example.com/"), &policy).is_err());
+        policy.tcp = true;
+        assert_eq!(
+            select_egress(&parse("https://example.com/"), &policy).unwrap(),
+            "tcp"
+        );
+    }
+
+    #[test]
+    fn protocol_off_does_not_rewrite_wss_to_ws() {
+        let mut policy = Policy::compass();
+        policy.wss = false;
+        let error = select_egress(&parse("wss://example.com/"), &policy).unwrap_err();
+        assert!(error.to_string().contains("wss is off"), "{error}");
+        assert_eq!(
+            select_egress(&parse("ws://example.com/"), &policy).unwrap(),
+            "tor"
         );
     }
 

@@ -158,7 +158,7 @@ async fn exchange_one(
         quinn::Endpoint::new(quinn::EndpointConfig::default(), None, std_socket, runtime)
             .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
 
-    let crypto = quic_rustls_client_config()?;
+    let crypto = quic_rustls_client_config(policy.https_security)?;
     let quic_crypto = QuicClientConfig::try_from(crypto)
         .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
     endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic_crypto)));

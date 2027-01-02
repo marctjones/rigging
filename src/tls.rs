@@ -106,8 +106,15 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for CloseNotifyEof<S> {
     }
 }
 
+fn skip_certificate_checks(security_on: bool) -> bool {
+    current_tls_trust().ignore_certificate_errors || !security_on
+}
+
 /// rustls client config for QUIC. HTTP/3 offers ALPN `h3` and uses TLS 1.3.
-pub(crate) fn quic_rustls_client_config() -> Result<rustls::ClientConfig, TransportError> {
+/// `security_on` is the HTTPS secure-session switch. Ordinary browsing leaves it on.
+pub(crate) fn quic_rustls_client_config(
+    security_on: bool,
+) -> Result<rustls::ClientConfig, TransportError> {
     let trust = current_tls_trust();
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -120,7 +127,7 @@ pub(crate) fn quic_rustls_client_config() -> Result<rustls::ClientConfig, Transp
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|error| TransportError::ConnectionFailed(error.to_string()))?;
 
-    let mut config = if trust.ignore_certificate_errors {
+    let mut config = if skip_certificate_checks(security_on) {
         builder
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(IgnoreCertificateErrors))
@@ -138,10 +145,25 @@ pub(crate) fn certificate_error(error: impl std::fmt::Display) -> TransportError
 }
 
 /// Terminate TLS on `stream`. `offer_http2` offers ALPN `h2` then `http/1.1`.
+/// Certificate checks stay on unless the runner asked to ignore errors or the
+/// matching HTTPS/WSS security switch is off.
 pub async fn tls_connect<S>(
     stream: S,
     server_name: &str,
     offer_http2: bool,
+) -> Result<TlsSession<S>, TransportError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    tls_connect_with_security(stream, server_name, offer_http2, true).await
+}
+
+/// Same as [`tls_connect`], with the HTTPS or WSS security switch for this load.
+pub async fn tls_connect_with_security<S>(
+    stream: S,
+    server_name: &str,
+    offer_http2: bool,
+    security_on: bool,
 ) -> Result<TlsSession<S>, TransportError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -158,7 +180,7 @@ where
         .with_safe_default_protocol_versions()
         .map_err(certificate_error)?;
 
-    let mut config = if trust.ignore_certificate_errors {
+    let mut config = if skip_certificate_checks(security_on) {
         builder
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(IgnoreCertificateErrors))

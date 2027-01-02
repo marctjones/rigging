@@ -5,7 +5,7 @@
 //! Host chrome for a headed window.
 //!
 //! Rigging draws the page. The host draws the toolbar and names the commands.
-//! Compass uses this for the URL bar, back, reload, and the TCP switch.
+//! Compass uses this for the URL bar, back, reload, and policy switches.
 //! Harbor leaves chrome unset and keeps the chromeless window.
 
 use std::cell::RefCell;
@@ -37,7 +37,63 @@ pub enum ChromeCommand {
     Reload,
     SetTcp(bool),
     SetStickyHost(bool),
+    /// Turn one egress on or off. Names: file, tor, unix, pipe, tcp, udp, webrtc.
+    SetEgress {
+        name: String,
+        on: bool,
+    },
+    /// Turn one inner protocol on or off. Names: http, https, ws, wss, file.
+    SetProtocol {
+        name: String,
+        on: bool,
+    },
+    /// Turn the HTTPS or WSS secure session on or off.
+    SetSecurity {
+        name: String,
+        on: bool,
+    },
     Quit,
+}
+
+/// Apply a live policy command. Returns true when the current page should reload.
+#[cfg(feature = "servo")]
+pub(crate) fn apply_policy_command(command: &ChromeCommand) -> bool {
+    match command {
+        ChromeCommand::SetTcp(on) => {
+            let mut policy = crate::current_policy().unwrap_or_else(crate::Policy::compass);
+            policy.tcp = *on;
+            let _ = crate::set_policy(policy);
+            crate::reset_egress_counts();
+            true
+        }
+        ChromeCommand::SetStickyHost(on) => {
+            let mut policy = crate::current_policy().unwrap_or_else(crate::Policy::compass);
+            policy.sticky_host = *on;
+            let _ = crate::set_policy(policy);
+            false
+        }
+        ChromeCommand::SetEgress { name, on } => {
+            let mut policy = crate::current_policy().unwrap_or_else(crate::Policy::compass);
+            policy.set_egress(name, *on);
+            let _ = crate::set_policy(policy);
+            crate::reset_egress_counts();
+            true
+        }
+        ChromeCommand::SetProtocol { name, on } => {
+            let mut policy = crate::current_policy().unwrap_or_else(crate::Policy::compass);
+            policy.set_protocol(name, *on);
+            let _ = crate::set_policy(policy);
+            crate::reset_egress_counts();
+            true
+        }
+        ChromeCommand::SetSecurity { name, on } => {
+            let mut policy = crate::current_policy().unwrap_or_else(crate::Policy::compass);
+            policy.set_security(name, *on);
+            let _ = crate::set_policy(policy);
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Toolbar the host paints above the page.

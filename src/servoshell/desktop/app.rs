@@ -187,17 +187,14 @@ impl App {
                     webview.go_forward(1);
                 },
                 crate::embed::chrome::ChromeCommand::Reload => webview.reload(),
-                crate::embed::chrome::ChromeCommand::SetTcp(on) => {
-                    let mut policy = crate::current_policy().unwrap_or_else(crate::Policy::compass);
-                    policy.tcp = on;
-                    let _ = crate::set_policy(policy);
-                    crate::reset_egress_counts();
-                    webview.reload();
-                },
-                crate::embed::chrome::ChromeCommand::SetStickyHost(on) => {
-                    let mut policy = crate::current_policy().unwrap_or_else(crate::Policy::compass);
-                    policy.sticky_host = on;
-                    let _ = crate::set_policy(policy);
+                crate::embed::chrome::ChromeCommand::SetTcp(_)
+                | crate::embed::chrome::ChromeCommand::SetStickyHost(_)
+                | crate::embed::chrome::ChromeCommand::SetEgress { .. }
+                | crate::embed::chrome::ChromeCommand::SetProtocol { .. }
+                | crate::embed::chrome::ChromeCommand::SetSecurity { .. } => {
+                    if crate::embed::chrome::apply_policy_command(&command) {
+                        webview.reload();
+                    }
                 },
                 crate::embed::chrome::ChromeCommand::Quit => window.schedule_close(),
             }

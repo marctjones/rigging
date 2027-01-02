@@ -21,7 +21,7 @@ use crate::http_client::exchange_on_stream;
 use crate::http_exchange::{read_http_response, request_bytes, HttpResponse};
 use crate::pipe;
 use crate::policy::{select_egress_with_sticky, Policy, StickyHosts};
-use crate::tls::tls_connect;
+use crate::tls::tls_connect_with_security;
 use crate::types::TransportError;
 use crate::udp;
 use crate::websocket::open_on_stream;
@@ -702,7 +702,13 @@ impl RiggingNetwork {
     {
         if needs_tls(url) {
             let server_name = tls_server_name(url)?;
-            let session = tls_connect(stream, server_name, true).await?;
+            let session = tls_connect_with_security(
+                stream,
+                server_name,
+                true,
+                self.policy().security_on(&url.scheme),
+            )
+            .await?;
             self.speak(
                 session.stream,
                 url,
@@ -926,7 +932,13 @@ impl RiggingNetwork {
         let handshake = websocket_handshake_url(url, http_path);
         if needs_tls(url) {
             let server_name = tls_server_name(url)?;
-            let session = tls_connect(stream, server_name, false).await?;
+            let session = tls_connect_with_security(
+                stream,
+                server_name,
+                false,
+                self.policy().security_on(&url.scheme),
+            )
+            .await?;
             open_on_stream(
                 session.stream,
                 &handshake,
@@ -2221,6 +2233,21 @@ mod tests {
         policy.tcp = true;
         policy.tor = false;
         policy
+    }
+
+    #[tokio::test]
+    async fn https_off_refuses_the_fetch_and_does_not_use_http() {
+        let mut policy = tcp_policy();
+        policy.https = false;
+        let network = RiggingNetwork::new(policy);
+        crate::reset_egress_counts();
+        let error = network
+            .fetch(request_for("https://example.com/", "GET", vec![], vec![]))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("https is off"), "{error}");
+        assert_eq!(crate::egress_counts().tcp, 0);
+        assert_eq!(crate::egress_counts().tor, 0);
     }
 
     #[tokio::test]
