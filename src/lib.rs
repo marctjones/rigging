@@ -130,7 +130,7 @@ pub use types::{Transport, TransportChain, TransportError};
 #[cfg(feature = "servo")]
 pub use servo_network::{
     chrome_url_for_stored, committed_load, current_policy, install_servo_network, last_load_failure,
-    resolve_link, set_policy,
+    resolve_link, restore_committed_for_stored, set_policy, stop_active_loads,
 };
 
 #[cfg(feature = "unix")]

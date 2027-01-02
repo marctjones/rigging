@@ -222,6 +222,22 @@ impl Window {
             .as_ref()
             .and_then(|webview| webview.url().map(|url| url.as_str().to_string()))
             .unwrap_or_default();
+        let can_go_back = webview
+            .as_ref()
+            .map(|webview| webview.can_go_back())
+            .unwrap_or(false);
+        let can_go_forward = webview
+            .as_ref()
+            .map(|webview| webview.can_go_forward())
+            .unwrap_or(false);
+        let loading = webview.as_ref().is_some_and(|webview| {
+            matches!(
+                webview.load_status(),
+                servo::LoadStatus::Started | servo::LoadStatus::HeadParsed
+            )
+        });
+        chrome::set_current_loading(loading);
+        chrome::set_current_history(can_go_back, can_go_forward);
         ChromeView {
             url: chrome::chrome_url_for_view(&stored),
             hover: chrome::chrome_hover_for_view(&stored),
@@ -231,14 +247,9 @@ impl Window {
                 .unwrap_or_else(|| self.window_title.clone()),
             tcp: policy.tcp,
             tor: policy.tor,
-            can_go_back: webview
-                .as_ref()
-                .map(|webview| webview.can_go_back())
-                .unwrap_or(false),
-            can_go_forward: webview
-                .as_ref()
-                .map(|webview| webview.can_go_forward())
-                .unwrap_or(false),
+            can_go_back,
+            can_go_forward,
+            loading,
             load_error: crate::last_load_failure()
                 .map(|failure| failure.chrome_line())
                 .unwrap_or_default(),
@@ -269,6 +280,10 @@ impl Window {
                     webview.go_forward(1);
                 }
                 ChromeCommand::Reload => webview.reload(),
+                ChromeCommand::Stop => {
+                    crate::stop_active_loads();
+                    webview.evaluate_javascript("window.stop()", |_| {});
+                }
                 ChromeCommand::SetTcp(_)
                 | ChromeCommand::SetStickyHost(_)
                 | ChromeCommand::SetEgress { .. }

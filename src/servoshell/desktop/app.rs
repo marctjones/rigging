@@ -187,6 +187,10 @@ impl App {
                     webview.go_forward(1);
                 },
                 crate::embed::chrome::ChromeCommand::Reload => webview.reload(),
+                crate::embed::chrome::ChromeCommand::Stop => {
+                    crate::stop_active_loads();
+                    webview.evaluate_javascript("window.stop()", |_| {});
+                },
                 crate::embed::chrome::ChromeCommand::SetTcp(_)
                 | crate::embed::chrome::ChromeCommand::SetStickyHost(_)
                 | crate::embed::chrome::ChromeCommand::SetEgress { .. }

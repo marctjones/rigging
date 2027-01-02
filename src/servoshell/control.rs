@@ -74,7 +74,7 @@ fn handle_client(stream: UnixStream) {
                 .unwrap_or_default();
             let _ = writeln!(
                 writer,
-                "tcp={} tor={} udp={} sticky={} fetches_tcp={} fetches_tor={} egress={} chrome={} stored={} view={} hover={} hover_egress={} title={} load_error={} file={} unix={} pipe={} webrtc={} http={} https={} ws={} wss={} https_security={} wss_security={}",
+                "tcp={} tor={} udp={} sticky={} fetches_tcp={} fetches_tor={} egress={} chrome={} stored={} view={} hover={} hover_egress={} title={} load_error={} loading={} can_go_back={} can_go_forward={} file={} unix={} pipe={} webrtc={} http={} https={} ws={} wss={} https_security={} wss_security={}",
                 policy.tcp as u8,
                 policy.tor as u8,
                 policy.udp as u8,
@@ -89,6 +89,9 @@ fn handle_client(stream: UnixStream) {
                 hover_egress,
                 title.replace(' ', "_"),
                 load_error,
+                crate::embed::chrome::current_loading() as u8,
+                crate::embed::chrome::current_can_go_back() as u8,
+                crate::embed::chrome::current_can_go_forward() as u8,
                 policy.file as u8,
                 policy.unix as u8,
                 policy.pipe as u8,
@@ -144,6 +147,7 @@ fn parse_command(line: &str) -> Option<ChromeCommand> {
         "back" => Some(ChromeCommand::Back),
         "forward" => Some(ChromeCommand::Forward),
         "reload" => Some(ChromeCommand::Reload),
+        "stop" => Some(ChromeCommand::Stop),
         "tcp on" => Some(ChromeCommand::SetTcp(true)),
         "tcp off" => Some(ChromeCommand::SetTcp(false)),
         "sticky on" => Some(ChromeCommand::SetStickyHost(true)),
@@ -199,6 +203,7 @@ mod tests {
             Some(ChromeCommand::Forward)
         ));
         assert!(matches!(parse_command("back"), Some(ChromeCommand::Back)));
+        assert!(matches!(parse_command("stop"), Some(ChromeCommand::Stop)));
     }
 
     #[test]

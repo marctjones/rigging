@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::RwLock;
 
 use tokio::sync::Mutex;
@@ -136,7 +136,11 @@ pub struct RiggingNetwork {
     policy: RwLock<Policy>,
     sticky: RwLock<StickyHosts>,
     committed: RwLock<Option<CommittedLoad>>,
+    /// Chrome report for each stored document URL, so Back can restore the egress used.
+    committed_by_stored: RwLock<HashMap<String, CommittedLoad>>,
     last_failure: RwLock<Option<LoadFailure>>,
+    /// Incremented by Stop. An in-flight fetch that started on an older epoch fails.
+    load_epoch: AtomicU64,
     /// Unix sockets and pipes already used for a host and port.
     local_endpoints: RwLock<HashMap<(String, u16), PathBuf>>,
     /// Last local endpoint used for a host, so a later port can find a sibling.
@@ -151,7 +155,9 @@ impl RiggingNetwork {
             policy: RwLock::new(policy),
             sticky: RwLock::new(StickyHosts::default()),
             committed: RwLock::new(None),
+            committed_by_stored: RwLock::new(HashMap::new()),
             last_failure: RwLock::new(None),
+            load_epoch: AtomicU64::new(0),
             local_endpoints: RwLock::new(HashMap::new()),
             host_endpoints: RwLock::new(HashMap::new()),
             #[cfg(feature = "tor")]
@@ -190,6 +196,39 @@ impl RiggingNetwork {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    /// Chrome report recorded for `stored`, if that document already loaded.
+    pub fn committed_load_for(&self, stored: &str) -> Option<CommittedLoad> {
+        self.committed_by_stored
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(stored)
+            .cloned()
+    }
+
+    /// Make `stored` the current committed document after Back or Forward.
+    pub fn restore_committed_for_stored(&self, stored: &str) {
+        let Some(report) = self.committed_load_for(stored) else {
+            return;
+        };
+        *self
+            .committed
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(report);
+    }
+
+    /// Stop in-flight fetches. A fetch that started before this call fails.
+    pub fn stop_loads(&self) {
+        self.load_epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn load_epoch(&self) -> u64 {
+        self.load_epoch.load(Ordering::SeqCst)
+    }
+
+    fn stopped_since(&self, epoch: u64) -> bool {
+        self.load_epoch() != epoch
     }
 
     /// Last document load that failed, if the window has not loaded a document since.
@@ -259,6 +298,10 @@ impl RiggingNetwork {
             chrome_url: url.chrome_display(egress),
             egress: egress.to_string(),
         };
+        self.committed_by_stored
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(report.stored_url.clone(), report.clone());
         *self
             .committed
             .write()
@@ -266,6 +309,7 @@ impl RiggingNetwork {
     }
 
     pub async fn fetch(&self, request: DataRequest) -> Result<DataResponse, TransportError> {
+        let epoch = self.load_epoch();
         // Every egress receives the whole parsed URL the engine already parsed.
         let url = if request.parsed_url.scheme.is_empty() {
             ParsedUrl::parse(&request.url)?
@@ -308,6 +352,9 @@ impl RiggingNetwork {
                 return Err(error);
             }
         };
+        if self.stopped_since(epoch) {
+            return Err(TransportError::ConnectionFailed("load stopped".into()));
+        }
         record_egress(&used);
         log::info!("fetch used {used} {}", request.method);
         if document {
@@ -394,6 +441,7 @@ impl RiggingNetwork {
                 "file read requires a file URL".into(),
             ));
         }
+        let epoch = self.load_epoch();
         let egress = self.choose_egress(&parsed)?;
         let response = match self.read_file(&parsed).await {
             Ok(response) => response,
@@ -402,6 +450,9 @@ impl RiggingNetwork {
                 return Err(error);
             }
         };
+        if self.stopped_since(epoch) {
+            return Err(TransportError::ConnectionFailed("load stopped".into()));
+        }
         self.clear_load_failure();
         self.note_committed_load(&parsed, &egress, true);
         Ok(response)
@@ -1481,6 +1532,72 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_fails_a_fetch_that_started_before_stop() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::sync::Notify;
+        let path = std::env::temp_dir().join("rigging-stop-fetch.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let accepted = std::sync::Arc::new(Notify::new());
+        let release = std::sync::Arc::new(Notify::new());
+        let accepted_server = accepted.clone();
+        let release_server = release.clone();
+        let first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    accepted_server.notify_one();
+                    release_server.notified().await;
+                }
+                let body = b"<html>ok</html>";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+            }
+        });
+
+        let mut policy = Policy::compass();
+        policy.tor = false;
+        let network = std::sync::Arc::new(RiggingNetwork::new(policy));
+        let url = format!("http::unix//{}/", path.display());
+        let fetch_network = network.clone();
+        let fetch_url = url.clone();
+        let fetch = tokio::spawn(async move {
+            fetch_network
+                .fetch(request_for(&fetch_url, "GET", vec![], vec![]))
+                .await
+        });
+        accepted.notified().await;
+        network.stop_loads();
+        release.notify_one();
+        let stopped = fetch.await.unwrap();
+        assert!(
+            stopped
+                .as_ref()
+                .err()
+                .is_some_and(|error| error.to_string().contains("load stopped")),
+            "{stopped:?}"
+        );
+        assert!(network.committed_load().is_none());
+
+        let response = network
+            .fetch(request_for(&url, "GET", vec![], vec![]))
+            .await
+            .expect("a fetch that starts after Stop still completes");
+        assert_eq!(response.status, 200);
+        server.abort();
+    }
+
     #[tokio::test]
     async fn file_read_reports_path_and_no_ip() {
         let dir = std::env::temp_dir().join("rigging-network-file-test");
@@ -2098,6 +2215,17 @@ mod tests {
         assert_eq!(image.status, 200);
         let after_image = network.committed_load().expect("document report stays");
         assert_eq!(after_image.stored_url, report.stored_url);
+
+        let first_stored = report.stored_url.clone();
+        let second = format!("http::unix//{}/other", path.display());
+        network
+            .fetch(request_for(&second, "GET", vec![], vec![]))
+            .await
+            .unwrap();
+        network.restore_committed_for_stored(&first_stored);
+        let restored = network.committed_load().expect("restored load");
+        assert_eq!(restored.stored_url, first_stored);
+        assert_eq!(restored.egress, "unix");
 
         let link = network.resolve_link(&url, "other").unwrap();
         assert_eq!(link.egress, "unix");

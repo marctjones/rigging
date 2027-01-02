@@ -280,6 +280,20 @@ pub fn last_load_failure() -> Option<crate::LoadFailure> {
         .and_then(|network| network.last_load_failure())
 }
 
+/// Stop in-flight document fetches. A later fetch starts on a new epoch.
+pub fn stop_active_loads() {
+    if let Some(network) = INSTALLED_NETWORK.get() {
+        network.stop_loads();
+    }
+}
+
+/// Restore the committed-load report for a stored URL after Back or Forward.
+pub fn restore_committed_for_stored(stored: &str) {
+    if let Some(network) = INSTALLED_NETWORK.get() {
+        network.restore_committed_for_stored(stored);
+    }
+}
+
 /// Resolve a hovered or typed href with the same path a click would use.
 pub fn resolve_link(base: &str, href: &str) -> Result<crate::ResolvedLink, TransportError> {
     let Some(network) = INSTALLED_NETWORK.get() else {
@@ -300,6 +314,11 @@ pub fn chrome_url_for_stored(stored: &str) -> String {
     }
     if let Some(report) = committed_load() {
         if report.stored_url == stored {
+            return report.chrome_url;
+        }
+    }
+    if let Some(network) = INSTALLED_NETWORK.get() {
+        if let Some(report) = network.committed_load_for(stored) {
             return report.chrome_url;
         }
     }

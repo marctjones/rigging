@@ -15,6 +15,7 @@ use log::{error, info, warn};
 use servo::pref;
 use servo::CSSPixel;
 use servo::GenericSender;
+use servo::ServoUrl;
 use servo::WebViewId;
 use servo::{
     AllowOrDenyRequest,
@@ -43,7 +44,6 @@ use servo::{
     WebViewDelegate,
 };
 use servo::{DeviceIntPoint, DeviceIntSize};
-use servo::ServoUrl;
 
 // TODO: Re-enable these modules as they are ported from servoshell
 use crate::servoshell::stubs::{GamepadSupport, ServoShellPreferences};
@@ -551,10 +551,10 @@ impl RunningAppState {
         match script_command {
             WebDriverScriptCommand::ExecuteScriptWithCallback(_webview_id, response_sender) => {
                 self.set_script_command_interrupt_sender(Some(response_sender.clone()));
-            },
+            }
             _ => {
                 self.set_script_command_interrupt_sender(None);
-            },
+            }
         }
     }
 
@@ -619,7 +619,12 @@ impl WebViewDelegate for RunningAppState {
         self.window_for_webview_id(webview.id()).set_needs_update();
     }
 
-    fn notify_history_changed(&self, webview: WebView, _entries: Vec<ServoUrl>, _current: usize) {
+    fn notify_history_changed(&self, webview: WebView, entries: Vec<ServoUrl>, current: usize) {
+        if let Some(url) = entries.get(current) {
+            crate::restore_committed_for_stored(url.as_str());
+        } else if let Some(url) = webview.url() {
+            crate::restore_committed_for_stored(url.as_str());
+        }
         self.window_for_webview_id(webview.id()).set_needs_update();
     }
 
@@ -705,6 +710,11 @@ impl WebViewDelegate for RunningAppState {
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
         self.window_for_webview_id(webview.id()).set_needs_update();
+        if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
+            if let Some(url) = webview.url() {
+                crate::restore_committed_for_stored(url.as_str());
+            }
+        }
 
         if status == LoadStatus::Complete {
             if let Some(sender) = self

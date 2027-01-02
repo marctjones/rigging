@@ -24,6 +24,8 @@ pub struct ChromeView {
     pub tor: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    /// True while the active document is still loading.
+    pub loading: bool,
     /// Named failure of the last document load. Empty when the last document loaded.
     pub load_error: String,
 }
@@ -35,6 +37,8 @@ pub enum ChromeCommand {
     Back,
     Forward,
     Reload,
+    /// Stop the load in progress. A disabled egress is not used to finish it.
+    Stop,
     SetTcp(bool),
     SetStickyHost(bool),
     /// Turn one egress on or off. Names: file, tor, unix, pipe, tcp, udp, webrtc.
@@ -276,6 +280,42 @@ pub(crate) fn set_current_chrome_url(url: String) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = url;
 }
 
+static CURRENT_LOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "servo")]
+pub(crate) fn set_current_loading(loading: bool) {
+    CURRENT_LOADING.store(loading, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// True while the active document is still loading.
+#[cfg(feature = "servo")]
+pub fn current_loading() -> bool {
+    CURRENT_LOADING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static CURRENT_CAN_GO_BACK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static CURRENT_CAN_GO_FORWARD: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "servo")]
+pub(crate) fn set_current_history(can_go_back: bool, can_go_forward: bool) {
+    CURRENT_CAN_GO_BACK.store(can_go_back, std::sync::atomic::Ordering::Relaxed);
+    CURRENT_CAN_GO_FORWARD.store(can_go_forward, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether Back is available on the active document.
+#[cfg(feature = "servo")]
+pub fn current_can_go_back() -> bool {
+    CURRENT_CAN_GO_BACK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether Forward is available on the active document.
+#[cfg(feature = "servo")]
+pub fn current_can_go_forward() -> bool {
+    CURRENT_CAN_GO_FORWARD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Last chrome URL painted for the address bar.
 #[cfg(feature = "servo")]
 pub fn current_chrome_url() -> String {
@@ -368,8 +408,10 @@ mod tests {
             tor: true,
             can_go_back: false,
             can_go_forward: false,
+            loading: false,
             load_error: String::new(),
         };
         assert!(view.load_error.is_empty());
+        assert!(!view.loading);
     }
 }
