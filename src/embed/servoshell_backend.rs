@@ -67,8 +67,12 @@ pub fn run_browser(
         certificate_path: config.certificate_path.clone(),
     });
 
-    // Create Servo opts
-    let opts = Opts::default();
+    // Create Servo opts. A config dir is what makes cookies survive a relaunch.
+    let mut opts = Opts::default();
+    if let Some(config_dir) = config.config_dir.clone() {
+        let _ = std::fs::create_dir_all(&config_dir);
+        opts.config_dir = Some(config_dir);
+    }
     let preferences = Preferences::default();
 
     // Emit window created

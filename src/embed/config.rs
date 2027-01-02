@@ -88,6 +88,11 @@ pub struct BrowserConfig {
     /// Accept the presented TLS certificate. Ordinary browsing leaves this off.
     #[cfg(feature = "servo")]
     pub ignore_certificate_errors: bool,
+
+    /// Directory where Servo keeps cookies and related host state across launches.
+    /// Unset leaves that state in memory only.
+    #[cfg(feature = "servo")]
+    pub config_dir: Option<PathBuf>,
 }
 
 impl Default for BrowserConfig {
@@ -120,6 +125,8 @@ impl Default for BrowserConfig {
             certificate_path: None,
             #[cfg(feature = "servo")]
             ignore_certificate_errors: false,
+            #[cfg(feature = "servo")]
+            config_dir: None,
         }
     }
 }
@@ -260,6 +267,13 @@ impl BrowserConfig {
     #[cfg(feature = "servo")]
     pub fn with_ignore_certificate_errors(mut self, ignore: bool) -> Self {
         self.ignore_certificate_errors = ignore;
+        self
+    }
+
+    /// Keep cookies and related host state in `path` across launches.
+    #[cfg(feature = "servo")]
+    pub fn with_config_dir(mut self, path: impl Into<PathBuf>) -> Self {
+        self.config_dir = Some(path.into());
         self
     }
 }
