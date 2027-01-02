@@ -373,10 +373,9 @@ impl PlatformWindow for Window {
         let screen_size = self.screen_size.to_f32() * hidpi_factor;
         let available_screen_size = if let Some(gui) = &self.host_gui {
             let rect = gui.borrow().page_rect();
-            Size2D::new(
-                ((rect.max_x - rect.min_x) * hidpi_factor.get()).max(1.0),
-                ((rect.max_y - rect.min_y) * hidpi_factor.get()).max(1.0),
-            )
+            let width = ((rect.max_x - rect.min_x) * hidpi_factor.get()).max(1.0);
+            let height = ((rect.max_y - rect.min_y) * hidpi_factor.get()).max(1.0);
+            Size2D::new(width.min(screen_size.width), height.min(screen_size.height))
         } else {
             let toolbar_size = Size2D::new(0.0, self.toolbar_height());
             screen_size - toolbar_size

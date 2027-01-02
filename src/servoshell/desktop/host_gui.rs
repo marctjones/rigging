@@ -70,6 +70,10 @@ impl HostGui {
         if !appearance_reported {
             log::info!("Host appearance was not reported; using the light theme");
         }
+        let scale = winit_window.scale_factor() as f32;
+        let inner = winit_window.inner_size();
+        let width = (inner.width as f32 / scale).max(1.0);
+        let height = (inner.height as f32 / scale).max(1.0);
         Self {
             context,
             rendering_context,
@@ -77,8 +81,8 @@ impl HostGui {
             page_rect: PageRect {
                 min_x: 0.0,
                 min_y: chrome::host_toolbar_height(),
-                max_x: f32::MAX,
-                max_y: f32::MAX,
+                max_x: width,
+                max_y: height,
             },
             appearance,
         }
