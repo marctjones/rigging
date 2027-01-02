@@ -2324,7 +2324,15 @@ mod tests {
             let (stream, _) = listener.accept().await.unwrap();
             let tls = acceptor.accept(stream).await.unwrap();
             let io = TokioIo::new(tls);
-            let service = service_fn(|_req: http::Request<hyper::body::Incoming>| async move {
+            let service = service_fn(|req: http::Request<hyper::body::Incoming>| async move {
+                assert!(
+                    req.headers().get(http::header::HOST).is_none(),
+                    "HTTP/2 requests omit Host"
+                );
+                assert!(
+                    req.uri().authority().is_some(),
+                    "HTTP/2 requests send :authority from the URI"
+                );
                 Ok::<_, std::convert::Infallible>(http::Response::new(Full::new(Bytes::from(
                     "h2-ok",
                 ))))
