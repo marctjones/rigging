@@ -222,6 +222,9 @@ impl Window {
             .as_ref()
             .and_then(|webview| webview.url().map(|url| url.as_str().to_string()))
             .unwrap_or_default();
+        if !stored.is_empty() {
+            crate::show_committed_for_stored(&stored);
+        }
         let can_go_back = webview
             .as_ref()
             .map(|webview| webview.can_go_back())

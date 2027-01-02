@@ -266,9 +266,11 @@ impl ServoShellWindow {
             crate::embed::chrome::set_current_loading(false);
             return;
         };
-        if let Some(url) = webview.url() {
-            crate::show_committed_for_stored(url.as_str());
-        }
+        let stored = webview
+            .url()
+            .map(|url| url.as_str().to_string())
+            .unwrap_or_else(|| "about:blank".into());
+        crate::show_committed_for_stored(&stored);
         if let Some(title) = webview.page_title().filter(|title| !title.is_empty()) {
             crate::embed::chrome::set_current_title(title);
         }
