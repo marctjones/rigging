@@ -14,6 +14,8 @@ use servo::{
     SelectElement, SelectElementOption, SelectElementOptionOrOptgroup, SimpleDialog,
 };
 
+use super::theme;
+
 /// The minimum width of dialog boxes, for the sake of consistency.
 const MINIMUM_UI_ELEMENT_WIDTH: f32 = 150.0;
 
@@ -71,19 +73,19 @@ impl Dialog {
                 };
 
                 let mut is_open = true;
-                egui::Modal::new("Alert".into()).show(ctx, |ui| {
+                host_modal(ctx, "Alert").show(ctx, |ui| {
+                    ui.set_min_width(320.0);
+                    ui.heading("Alert");
+                    ui.add_space(6.0);
                     make_dialog_label(alert_dialog.message(), ui, None);
-                    egui::Sides::new().show(
-                        ui,
-                        |_ui| {},
-                        |ui| {
-                            if ui.button("Close").clicked()
-                                || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                            {
-                                is_open = false;
-                            }
-                        },
-                    );
+                    ui.add_space(10.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if primary_button(ui, "Close").clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                        {
+                            is_open = false;
+                        }
+                    });
                 });
 
                 if !is_open {
@@ -99,24 +101,24 @@ impl Dialog {
                 };
 
                 let mut dialog_action = DialogAction::Continue;
-                egui::Modal::new("Confirm".into()).show(ctx, |ui| {
+                host_modal(ctx, "Confirm").show(ctx, |ui| {
+                    ui.set_min_width(320.0);
+                    ui.heading("Confirm");
+                    ui.add_space(6.0);
                     make_dialog_label(confirm_dialog.message(), ui, None);
-                    egui::Sides::new().show(
-                        ui,
-                        |_ui| {},
-                        |ui| {
-                            if ui.button("Ok").clicked()
-                                || ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            {
-                                dialog_action = DialogAction::Submit;
-                            }
-                            if ui.button("Cancel").clicked()
-                                || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                            {
-                                dialog_action = DialogAction::Dismiss;
-                            }
-                        },
-                    );
+                    ui.add_space(10.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if primary_button(ui, "OK").clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        {
+                            dialog_action = DialogAction::Submit;
+                        }
+                        if ui.button("Cancel").clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                        {
+                            dialog_action = DialogAction::Dismiss;
+                        }
+                    });
                 });
 
                 match dialog_action {
@@ -141,26 +143,26 @@ impl Dialog {
                 };
 
                 let mut dialog_action = DialogAction::Continue;
-                egui::Modal::new("Prompt".into()).show(ctx, |ui| {
+                host_modal(ctx, "Prompt").show(ctx, |ui| {
+                    ui.set_min_width(320.0);
+                    ui.heading("Prompt");
+                    ui.add_space(6.0);
                     let mut prompt_text = prompt_dialog.current_value().to_owned();
                     make_dialog_label(prompt_dialog.message(), ui, Some(&mut prompt_text));
-                    egui::Sides::new().show(
-                        ui,
-                        |_ui| {},
-                        |ui| {
-                            if ui.button("Ok").clicked()
-                                || ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            {
-                                prompt_dialog.set_current_value(&prompt_text);
-                                dialog_action = DialogAction::Submit;
-                            }
-                            if ui.button("Cancel").clicked()
-                                || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                            {
-                                dialog_action = DialogAction::Dismiss;
-                            }
-                        },
-                    );
+                    ui.add_space(10.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if primary_button(ui, "OK").clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        {
+                            prompt_dialog.set_current_value(&prompt_text);
+                            dialog_action = DialogAction::Submit;
+                        }
+                        if ui.button("Cancel").clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                        {
+                            dialog_action = DialogAction::Dismiss;
+                        }
+                    });
                     prompt_dialog.set_current_value(&prompt_text);
                 });
                 match dialog_action {
@@ -246,9 +248,10 @@ impl Dialog {
                     }
                 }
 
-                let modal = egui::Modal::new("select_element_picker".into()).area(area);
+                let modal = host_modal(ctx, "select_element_picker").area(area);
                 let backdrop_response = modal
                     .show(ctx, |ui| {
+                        ui.set_min_width(180.0);
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             for option_or_optgroup in prompt.options() {
                                 match &option_or_optgroup {
@@ -326,14 +329,37 @@ impl Dialog {
     }
 }
 
+fn host_modal(ctx: &egui::Context, id: &str) -> egui::Modal {
+    let style = ctx.global_style();
+    let frame = egui::Frame::popup(&style)
+        .fill(style.visuals.window_fill)
+        .stroke(style.visuals.window_stroke)
+        .corner_radius(10)
+        .inner_margin(16.0);
+    egui::Modal::new(egui::Id::new(id.to_owned()))
+        .backdrop_color(egui::Color32::from_black_alpha(88))
+        .frame(frame)
+}
+
+fn primary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(egui::RichText::new(label).color(egui::Color32::WHITE))
+            .fill(theme::accent(ui))
+            .corner_radius(6),
+    )
+}
+
 fn make_dialog_label(message: &str, ui: &mut egui::Ui, input_text: Option<&mut String>) {
-    let mut frame = egui::Frame::default().inner_margin(10.0).begin(ui);
-    frame.content_ui.set_min_width(MINIMUM_UI_ELEMENT_WIDTH);
-    frame.content_ui.label(message);
+    ui.set_min_width(MINIMUM_UI_ELEMENT_WIDTH.max(280.0));
+    ui.label(message);
     if let Some(input_text) = input_text {
-        frame.content_ui.text_edit_singleline(input_text);
+        ui.add_space(8.0);
+        ui.add(
+            egui::TextEdit::singleline(input_text)
+                .desired_width(ui.available_width())
+                .margin(egui::Margin::symmetric(8, 6)),
+        );
     }
-    frame.end(ui);
 }
 
 fn starting_directory(current_paths: &[PathBuf]) -> PathBuf {
@@ -425,14 +451,20 @@ fn update_file_picker(
     let filters = picker_filters(picker);
     let mut action = FilePickerAction::Continue;
 
-    egui::Modal::new("FilePicker".into()).show(ctx, |ui| {
-        ui.set_min_width(420.0);
+    host_modal(ctx, "FilePicker").show(ctx, |ui| {
+        ui.set_min_width(440.0);
         ui.heading(if select_directory {
             "Choose a folder"
         } else {
             "Choose a file"
         });
-        ui.label(directory.display().to_string());
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(directory.display().to_string())
+                .small()
+                .color(ui.visuals().weak_text_color()),
+        );
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui.button("Up").clicked() {
                 if let Some(parent) = directory.parent() {
@@ -440,31 +472,42 @@ fn update_file_picker(
                 }
             }
         });
-        egui::ScrollArea::vertical()
-            .max_height(280.0)
+        ui.add_space(4.0);
+        egui::Frame::NONE
+            .fill(ui.visuals().extreme_bg_color)
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .corner_radius(8)
+            .inner_margin(6.0)
             .show(ui, |ui| {
-                for (name, path, is_dir) in
-                    list_picker_entries(directory, &filters, select_directory)
-                {
-                    let label = if is_dir { format!("{name}/") } else { name };
-                    let is_selected = selected.iter().any(|chosen| chosen == &path);
-                    if ui.selectable_label(is_selected, label).clicked() {
-                        if is_dir && !select_directory {
-                            *directory = path;
-                            selected.clear();
-                        } else if allow_multiple {
-                            if let Some(index) = selected.iter().position(|chosen| chosen == &path)
-                            {
-                                selected.remove(index);
-                            } else {
-                                selected.push(path);
+                ui.set_min_height(220.0);
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (name, path, is_dir) in
+                            list_picker_entries(directory, &filters, select_directory)
+                        {
+                            let label = if is_dir { format!("{name}/") } else { name };
+                            let is_selected = selected.iter().any(|chosen| chosen == &path);
+                            if ui.selectable_label(is_selected, label).clicked() {
+                                if is_dir && !select_directory {
+                                    *directory = path;
+                                    selected.clear();
+                                } else if allow_multiple {
+                                    if let Some(index) =
+                                        selected.iter().position(|chosen| chosen == &path)
+                                    {
+                                        selected.remove(index);
+                                    } else {
+                                        selected.push(path);
+                                    }
+                                } else {
+                                    selected.clear();
+                                    selected.push(path);
+                                }
                             }
-                        } else {
-                            selected.clear();
-                            selected.push(path);
                         }
-                    }
-                }
+                    });
             });
         if !selected.is_empty() {
             let names: Vec<String> = selected
@@ -474,9 +517,15 @@ fn update_file_picker(
                         .map(|name| name.to_string_lossy().into_owned())
                 })
                 .collect();
-            ui.label(format!("Selected: {}", names.join(", ")));
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(format!("Selected: {}", names.join(", ")))
+                    .small()
+                    .color(ui.visuals().weak_text_color()),
+            );
         }
-        ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let can_open = if select_directory {
                 directory.is_dir()
             } else {
@@ -484,7 +533,12 @@ fn update_file_picker(
             };
             let enter = can_open && ui.input(|input| input.key_pressed(egui::Key::Enter));
             if ui
-                .add_enabled(can_open, egui::Button::new("Open"))
+                .add_enabled(
+                    can_open,
+                    egui::Button::new(egui::RichText::new("Open").color(egui::Color32::WHITE))
+                        .fill(theme::accent(ui))
+                        .corner_radius(6),
+                )
                 .clicked()
                 || enter
             {

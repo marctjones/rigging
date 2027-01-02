@@ -623,6 +623,9 @@ impl PlatformWindow for Window {
             WindowEvent::Focused(focused) => {
                 info!("Window focus changed: {}", focused);
             }
+            WindowEvent::ThemeChanged(_) => {
+                self.winit_window.request_redraw();
+            }
             WindowEvent::Occluded(occluded) => {
                 trace!("Window occluded: {}", occluded);
             }

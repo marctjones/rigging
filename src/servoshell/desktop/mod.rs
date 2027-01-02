@@ -12,4 +12,5 @@ pub mod headless_window;
 pub mod headed_window;
 pub mod host_gui;
 pub mod protocols;
+pub(crate) mod theme;
 pub mod tracing;

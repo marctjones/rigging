@@ -13,12 +13,14 @@ use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 
+use super::theme::{self, Appearance};
 use crate::embed::chrome::{self, ChromeCommand, ChromeView};
 
 pub(crate) struct HostGui {
     context: EguiGlow,
     rendering_context: Rc<OffscreenRenderingContext>,
     toolbar_height: f32,
+    appearance: Appearance,
 }
 
 impl HostGui {
@@ -37,10 +39,17 @@ impl HostGui {
             None,
             false,
         );
+        theme::install_fonts(&context.egui_ctx);
+        let (appearance, appearance_reported) = theme::detect_appearance(winit_window);
+        theme::apply(&context.egui_ctx, appearance);
+        if !appearance_reported {
+            log::info!("Host appearance was not reported; using the light theme");
+        }
         Self {
             context,
             rendering_context,
             toolbar_height: chrome::host_toolbar_height(),
+            appearance,
         }
     }
 
@@ -71,13 +80,19 @@ impl HostGui {
             .make_current()
             .expect("Could not make RenderingContext current");
 
+        let (appearance, appearance_reported) = theme::detect_appearance(winit_window);
+        if appearance != self.appearance {
+            self.appearance = appearance;
+            theme::apply(&self.context.egui_ctx, appearance);
+        }
+        let _ = appearance_reported;
+
         let mut commands = Vec::new();
         let rendering_context = self.rendering_context.clone();
         let toolbar_height = &mut self.toolbar_height;
         self.context.run(winit_window, |ctx| {
-            let frame = egui::Frame::default()
-                .fill(ctx.style().visuals.window_fill)
-                .inner_margin(6.0);
+            theme::apply(ctx, appearance);
+            let frame = theme::toolbar_frame(ctx);
             let outer = egui::Panel::top("host-toolbar")
                 .frame(frame)
                 .show_inside(ctx, |ui| {
@@ -92,15 +107,15 @@ impl HostGui {
                     .order(egui::Order::Foreground)
                     .fixed_pos(webview_rect.min + egui::vec2(16.0, 16.0))
                     .show(ctx, |ui| {
-                        egui::Frame::default()
-                            .fill(ui.visuals().window_fill)
-                            .stroke(ui.visuals().window_stroke)
-                            .inner_margin(12.0)
-                            .show(ui, |ui| {
-                                ui.set_max_width((webview_rect.width() - 48.0).max(240.0));
-                                ui.heading("Could not load this page");
-                                ui.label(&view.load_error);
-                            });
+                        theme::dialog_frame(ui).show(ui, |ui| {
+                            ui.set_max_width((webview_rect.width() - 48.0).max(240.0));
+                            ui.heading("Could not load this page");
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(&view.load_error)
+                                    .color(ui.visuals().error_fg_color),
+                            );
+                        });
                     });
             }
             let scale = ctx.pixels_per_point();
